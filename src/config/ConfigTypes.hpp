@@ -109,7 +109,6 @@ struct ConfigurationResult
 
 enum class ConfigCode
 {
-    NotImplemented,
     InvalidPath,
     InvalidModel,
     UnsupportedModel,
