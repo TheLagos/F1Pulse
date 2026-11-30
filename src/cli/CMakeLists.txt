@@ -1,5 +1,7 @@
 find_package(Threads REQUIRED)
 
+f1_add_module(cli_setup SOURCES Setup.cpp PRIVATE_DEPS f1::config)
+
 add_executable(f1_pulse main.cpp)
 
 target_compile_features(f1_pulse PRIVATE cxx_std_23)
