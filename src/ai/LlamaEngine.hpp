@@ -1,6 +1,7 @@
 #pragma once
 
 #include "IAIEngine.hpp"
+#include <array>
 #include <atomic>
 #include <memory>
 #include <mutex>
@@ -8,6 +9,7 @@
 
 struct llama_model;
 struct llama_context;
+struct ggml_backend_device;
 using llama_token = int32_t;
 
 namespace f1_pulse::ai
@@ -77,6 +79,8 @@ class LlamaEngine : public IAIEngine
     mutable std::mutex m_mutex;
     std::atomic<bool> m_ready{false};
 
+    // llama_model stores a copy of its parameters, including the device list pointer.
+    std::array<ggml_backend_device*, 2> m_devices{};
     unique_model_ptr m_model;
     unique_context_ptr m_context;
 

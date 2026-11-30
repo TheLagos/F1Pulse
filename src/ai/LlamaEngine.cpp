@@ -1,13 +1,16 @@
 #include "LlamaEngine.hpp"
 #include "IAIEngine.hpp"
+#include "config/BackendInspector.hpp"
 #include "llama.h"
 #include "textstream/Accumulator.hpp"
 
 #include <algorithm>
+#include <exception>
 #include <filesystem>
 #include <optional>
 #include <stdexcept>
 #include <string>
+#include <system_error>
 #include <memory>
 #include <mutex>
 #include <cstdint>
@@ -125,28 +128,64 @@ auto LlamaEngine::init(const EngineConfig& config) -> std::expected<void, Engine
         return std::unexpected(EngineError{ModelFileNotFound, "Model path is empty!"});
     }
 
-    if (!std::filesystem::is_regular_file(config.model_path))
+    std::error_code path_error;
+    if (!std::filesystem::is_regular_file(config.model_path, path_error))
     {
         return std::unexpected(EngineError{ModelFileNotFound, "Model file not found or it's not a regular file!"});
     }
 
-    static bool backend_init = []()
+    std::string filename;
+    try
     {
-        llama_backend_init();
-        return true;
-    }();
-    (void)backend_init;
+        const auto utf8 = config.model_path.u8string();
+        filename.assign(utf8.begin(), utf8.end());
+    }
+    catch (const std::system_error&)
+    {
+        return std::unexpected(EngineError{ModelFileNotFound, "Model path cannot be converted to UTF-8."});
+    }
+
+    try
+    {
+        static const bool backend_init = []()
+        {
+            llama_backend_init();
+            return true;
+        }();
+        (void)backend_init;
+    }
+    catch (const std::exception& error)
+    {
+        return std::unexpected(
+            EngineError{ModelLoadFailed, "Backend initialization failed: " + std::string(error.what())});
+    }
 
     // params uploading
 
     auto model_params = llama_model_default_params();
     model_params.n_gpu_layers = config.gpu_layers;
+    if (config.gpu_layers == 0)
+    {
+        m_devices = {};
+        model_params.devices = m_devices.data();
+    }
+    else if (config.gpu_layers == -1)
+    {
+        const auto device = f1_pulse::config::verified_full_gpu_device();
+        if (!device)
+        {
+            return std::unexpected(
+                EngineError{ModelLoadFailed, "Full GPU offload requires one verified dedicated device."});
+        }
+        m_devices = {device, nullptr};
+        model_params.devices = m_devices.data();
+        model_params.split_mode = LLAMA_SPLIT_MODE_NONE;
+    }
 
-    unique_model_ptr model(llama_model_load_from_file(config.model_path.string().c_str(), model_params));
+    unique_model_ptr model(llama_model_load_from_file(filename.c_str(), model_params));
     if (!model)
     {
-        return std::unexpected(
-            EngineError{ModelLoadFailed, "Failed to load GGUF model from " + config.model_path.string()});
+        return std::unexpected(EngineError{ModelLoadFailed, "Failed to load GGUF model from " + filename});
     }
 
     // KV-cache calculating
@@ -161,15 +200,16 @@ auto LlamaEngine::init(const EngineConfig& config) -> std::expected<void, Engine
     context_params.embeddings = config.enable_embeddings;
 
     const auto threads = (config.threads > 0) ? config.threads : 4;
-    context_params.n_threads = threads;
+    context_params.n_threads = static_cast<int32_t>(threads);
+    context_params.n_threads_batch = context_params.n_threads;
 
     // context creating
 
     unique_context_ptr context(llama_init_from_model(model.get(), context_params));
     if (!context)
     {
-        return std::unexpected(EngineError{ContextCreationFailed,
-                                           "Failed to create llama_context for model: " + config.model_path.string()});
+        return std::unexpected(
+            EngineError{ContextCreationFailed, "Failed to create llama_context for model: " + filename});
     }
 
     m_model = std::move(model);
