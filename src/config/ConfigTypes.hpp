@@ -11,6 +11,10 @@
 
 namespace f1_pulse::config
 {
+inline constexpr uint32_t MinContext = 1024;
+inline constexpr uint32_t MaxContext = 4096;
+inline constexpr uint32_t MaxThreads = 8;
+
 enum class DeviceKind
 {
     Cpu,
