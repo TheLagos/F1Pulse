@@ -2,6 +2,8 @@
 
 #include "ConfigTypes.hpp"
 
+struct ggml_backend_device;
+
 namespace f1_pulse::config
 {
 struct RawDeviceReading
@@ -15,4 +17,6 @@ struct RawDeviceReading
 
 auto normalize_device(const RawDeviceReading& reading) -> BackendDevice;
 auto inspect_backends() -> BackendInfo;
+// The registry owns the returned device. An empty result means full offload is unverified.
+auto verified_full_gpu_device() -> ggml_backend_device*;
 } // namespace f1_pulse::config
