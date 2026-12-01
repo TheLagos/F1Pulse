@@ -1,6 +1,6 @@
 #include "ConfigFixture.hpp"
-#include "config/HardwareInspector.hpp"
-#include "config/ResourceBudget.hpp"
+#include "configurator/HardwareInspector.hpp"
+#include "configurator/ResourceBudget.hpp"
 #include "doctest.h"
 
 #include <array>

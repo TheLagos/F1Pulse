@@ -1,6 +1,6 @@
 #pragma once
 
-#include "config/ConfigTypes.hpp"
+#include "configurator/ConfigTypes.hpp"
 
 #include <iosfwd>
 

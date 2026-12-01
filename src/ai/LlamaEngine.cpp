@@ -1,6 +1,6 @@
 #include "LlamaEngine.hpp"
 #include "IAIEngine.hpp"
-#include "config/BackendInspector.hpp"
+#include "configurator/BackendInspector.hpp"
 #include "llama.h"
 #include "textstream/Accumulator.hpp"
 

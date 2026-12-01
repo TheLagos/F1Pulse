@@ -1,5 +1,5 @@
 #include "GgufFixture.hpp"
-#include "config/ModelInspector.hpp"
+#include "configurator/ModelInspector.hpp"
 
 using namespace f1_pulse::config;
 using namespace f1_pulse::config::test;

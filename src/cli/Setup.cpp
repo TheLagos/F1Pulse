@@ -1,9 +1,9 @@
 #include "Setup.hpp"
 
-#include "config/ConfigAdvisor.hpp"
-#include "config/ConfigValidator.hpp"
-#include "config/ModelInspector.hpp"
-#include "config/ResourceBudget.hpp"
+#include "configurator/ConfigAdvisor.hpp"
+#include "configurator/ConfigValidator.hpp"
+#include "configurator/ModelInspector.hpp"
+#include "configurator/ResourceBudget.hpp"
 
 #include <iomanip>
 #include <istream>

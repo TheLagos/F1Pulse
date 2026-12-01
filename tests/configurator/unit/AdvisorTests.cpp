@@ -1,5 +1,5 @@
 #include "ConfigFixture.hpp"
-#include "config/ConfigAdvisor.hpp"
+#include "configurator/ConfigAdvisor.hpp"
 #include "doctest.h"
 
 using namespace f1_pulse::config;

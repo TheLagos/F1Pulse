@@ -1,7 +1,7 @@
 #include "ai/LlamaEngine.hpp"
 #include "cli/Setup.hpp"
-#include "config/BackendInspector.hpp"
-#include "config/HardwareInspector.hpp"
+#include "configurator/BackendInspector.hpp"
+#include "configurator/HardwareInspector.hpp"
 
 #include <condition_variable>
 #include <cstdio>

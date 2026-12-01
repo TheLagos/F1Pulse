@@ -1,5 +1,5 @@
-#include "config/BackendInspector.hpp"
-#include "config/ResourceBudget.hpp"
+#include "configurator/BackendInspector.hpp"
+#include "configurator/ResourceBudget.hpp"
 #include "doctest.h"
 
 #include <algorithm>

@@ -195,3 +195,5 @@ f1_add_module(<name>
 ```
 
 and add `add_subdirectory(<name>)` to `src/CMakeLists.txt`. Unit tests in `src/<name>/tests/` are picked up automatically.
+
+Configurator and CLI setup tests live under `tests/configurator/` and `tests/cli/`, with separate unit and integration sources. `tests/CMakeLists.txt` registers both directories when `F1_BUILD_TESTS` is enabled. Check formatting for these sources directly with `clang-format --style=file --dry-run --Werror`.

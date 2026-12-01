@@ -1,5 +1,5 @@
 #include "ConfigFixture.hpp"
-#include "config/BackendInspector.hpp"
+#include "configurator/BackendInspector.hpp"
 #include "doctest.h"
 
 using namespace f1_pulse::config;

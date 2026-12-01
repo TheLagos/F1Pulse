@@ -1,6 +1,6 @@
 #pragma once
 
-#include "config/ConfigTypes.hpp"
+#include "configurator/ConfigTypes.hpp"
 
 namespace f1_pulse::config::test
 {

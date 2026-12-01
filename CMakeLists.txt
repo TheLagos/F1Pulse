@@ -13,7 +13,7 @@ set(CMAKE_EXPORT_COMPILE_COMMANDS ON)
 set(F1_GPU_BACKEND "CPU" CACHE STRING "GPU backend for llama.cpp: CPU, VULKAN, CUDA or METAL")
 set_property(CACHE F1_GPU_BACKEND PROPERTY STRINGS CPU VULKAN CUDA METAL)
 
-option(F1_BUILD_TESTS "Build F1Pulse unit tests" OFF)
+option(F1_BUILD_TESTS "Build F1Pulse tests" OFF)
 option(F1_WARNINGS_AS_ERRORS "Treat compiler warnings in F1Pulse code as errors" OFF)
 
 list(APPEND CMAKE_MODULE_PATH "${PROJECT_SOURCE_DIR}/cmake")
@@ -62,3 +62,7 @@ if(F1_BUILD_TESTS)
 endif()
 
 add_subdirectory(src)
+
+if(F1_BUILD_TESTS)
+    add_subdirectory(tests)
+endif()
