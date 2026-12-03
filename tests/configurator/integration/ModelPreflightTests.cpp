@@ -45,6 +45,26 @@ TEST_SUITE("model")
         CHECK(result->file_bytes == std::filesystem::file_size(path));
     }
 
+    TEST_CASE("bounded preflight rejects embedded NULs in metadata keys")
+    {
+        const TempDirectory temporary;
+        const auto path = temporary.dir / "nul-key.gguf";
+        write_tensor_model(path);
+        {
+            std::fstream file(path, std::ios::binary | std::ios::in | std::ios::out);
+            const std::string bytes{std::istreambuf_iterator<char>(file), std::istreambuf_iterator<char>()};
+            constexpr std::string_view key = "fixture.tokens";
+            const auto offset = bytes.find(key);
+            REQUIRE(offset != std::string::npos);
+            file.seekp(static_cast<std::streamoff>(offset + key.find('.')));
+            file.put('\0');
+            REQUIRE(file.good());
+        }
+        const auto result = inspect_model(path);
+        REQUIRE_FALSE(result.has_value());
+        CHECK(result.error().code == ConfigCode::InvalidModel);
+    }
+
     TEST_CASE("bounded preflight reports malformed metadata for a zero tensor dimension")
     {
         const TempDirectory temporary;

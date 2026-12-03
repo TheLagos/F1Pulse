@@ -189,10 +189,15 @@ auto scan_metadata(MetadataPrefix& prefix) -> bool
     for (uint64_t i = 0; i < keys; ++i)
     {
         const auto key = prefix.string();
-        const bool alignment = key == GGUF_KEY_GENERAL_ALIGNMENT;
+        // The pinned reader uses C-string comparisons for key lookup.
+        if (!key || key->find('\0') != std::string_view::npos)
+        {
+            return false;
+        }
+        const bool alignment = *key == GGUF_KEY_GENERAL_ALIGNMENT;
         uint32_t type{};
         uint64_t count = 1;
-        if (!key || !prefix.read(type) || (alignment && type != GGUF_TYPE_UINT32))
+        if (!prefix.read(type) || (alignment && type != GGUF_TYPE_UINT32))
         {
             return false;
         }

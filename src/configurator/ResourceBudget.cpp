@@ -16,8 +16,9 @@ auto make_budget(uint64_t available, uint64_t minimum_reserve) -> MemoryBudget
     const auto reserve = std::max(minimum_reserve, percent);
     return {available, reserve, available > reserve ? available - reserve : 0};
 }
+} // namespace
 
-auto estimate_bytes(uint64_t file_bytes) -> Result<uint64_t>
+auto estimate_model_bytes(uint64_t file_bytes) -> Result<uint64_t>
 {
     const auto quotient = file_bytes / 5;
     const auto tail = ((file_bytes % 5) * 6 + 4) / 5;
@@ -27,7 +28,6 @@ auto estimate_bytes(uint64_t file_bytes) -> Result<uint64_t>
     }
     return quotient * 6 + tail + GiB;
 }
-} // namespace
 
 auto verified_gpu_index(const BackendInfo& backends) -> std::expected<std::size_t, GpuReason>
 {
@@ -70,6 +70,21 @@ auto verified_gpu_index(const BackendInfo& backends) -> std::expected<std::size_
     return *dedicated;
 }
 
+auto assess_gpu_budget(const BackendInfo& backends, uint64_t required) -> GpuAssessment
+{
+    const auto gpu = verified_gpu_index(backends);
+    if (!gpu)
+    {
+        return {std::unexpected(gpu.error()), {}};
+    }
+    const auto vram = make_budget(*backends.devices[*gpu].free_bytes, GiB);
+    if (required > vram.budget)
+    {
+        return {std::unexpected(GpuReason::InsufficientVram), vram};
+    }
+    return {*gpu, vram};
+}
+
 auto describe_gpu_reason(GpuReason reason) -> std::string_view
 {
     switch (reason)
@@ -105,7 +120,7 @@ auto assess_resources(const ModelInfo& model, const HardwareInfo& hardware, cons
     {
         return std::unexpected(ConfigError{ConfigCode::UnknownResources, "Effective available RAM is unknown."});
     }
-    const auto required = estimate_bytes(model.file_bytes);
+    const auto required = estimate_model_bytes(model.file_bytes);
     if (!required)
     {
         return std::unexpected(required.error());
@@ -117,13 +132,8 @@ auto assess_resources(const ModelInfo& model, const HardwareInfo& hardware, cons
                                            "Insufficient available RAM after reserve.", ram, *required,
                                            *required - ram.budget});
     }
-    const auto gpu = verified_gpu_index(backends);
-    if (!gpu)
-    {
-        return ResourceAssessment{ram, *required, {}, gpu.error()};
-    }
-    const auto vram = make_budget(*backends.devices[*gpu].free_bytes, GiB);
-    const auto reason = *required <= vram.budget ? GpuReason::Fits : GpuReason::InsufficientVram;
-    return ResourceAssessment{ram, *required, vram, reason};
+    const auto gpu = assess_gpu_budget(backends, *required);
+    const auto reason = gpu.device_index ? GpuReason::Fits : gpu.device_index.error();
+    return ResourceAssessment{ram, *required, gpu.vram, reason};
 }
 } // namespace f1_pulse::config

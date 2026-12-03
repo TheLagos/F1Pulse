@@ -214,10 +214,14 @@ auto inspect_backends() -> BackendInfo
     return collect_devices().facts;
 }
 
-auto verified_full_gpu_device() -> ggml_backend_device*
+auto verified_full_gpu_device(uint64_t required) -> std::expected<ggml_backend_device*, GpuReason>
 {
     const auto inventory = collect_devices();
-    const auto index = verified_gpu_index(inventory.facts);
-    return index ? inventory.handles[*index] : nullptr;
+    const auto gpu = assess_gpu_budget(inventory.facts, required);
+    if (!gpu.device_index)
+    {
+        return std::unexpected(gpu.device_index.error());
+    }
+    return inventory.handles[*gpu.device_index];
 }
 } // namespace f1_pulse::config

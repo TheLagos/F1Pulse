@@ -7,7 +7,15 @@
 
 namespace f1_pulse::config
 {
+struct GpuAssessment
+{
+    std::expected<std::size_t, GpuReason> device_index;
+    std::optional<MemoryBudget> vram;
+};
+
+auto estimate_model_bytes(uint64_t file_bytes) -> Result<uint64_t>;
 auto verified_gpu_index(const BackendInfo& backends) -> std::expected<std::size_t, GpuReason>;
+auto assess_gpu_budget(const BackendInfo& backends, uint64_t required) -> GpuAssessment;
 auto describe_gpu_reason(GpuReason reason) -> std::string_view;
 
 auto assess_resources(const ModelInfo& model, const HardwareInfo& hardware, const BackendInfo& backends)

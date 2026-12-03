@@ -1,6 +1,7 @@
 #include "LlamaEngine.hpp"
 #include "IAIEngine.hpp"
 #include "configurator/BackendInspector.hpp"
+#include "configurator/ResourceBudget.hpp"
 #include "llama.h"
 #include "textstream/Accumulator.hpp"
 
@@ -171,13 +172,24 @@ auto LlamaEngine::init(const EngineConfig& config) -> std::expected<void, Engine
     }
     else if (config.gpu_layers == -1)
     {
-        const auto device = f1_pulse::config::verified_full_gpu_device();
-        if (!device)
+        const auto file_bytes = std::filesystem::file_size(config.model_path, path_error);
+        if (path_error || file_bytes == 0)
         {
             return std::unexpected(
-                EngineError{ModelLoadFailed, "Full GPU offload requires one verified dedicated device."});
+                EngineError{ModelLoadFailed, "Full GPU offload requires a known, nonzero model file size."});
         }
-        m_devices = {device, nullptr};
+        const auto required = f1_pulse::config::estimate_model_bytes(file_bytes);
+        if (!required)
+        {
+            return std::unexpected(EngineError{ModelLoadFailed, required.error().message});
+        }
+        const auto device = f1_pulse::config::verified_full_gpu_device(*required);
+        if (!device)
+        {
+            const auto reason = f1_pulse::config::describe_gpu_reason(device.error());
+            return std::unexpected(EngineError{ModelLoadFailed, "Full GPU offload refused: " + std::string(reason)});
+        }
+        m_devices = {*device, nullptr};
         model_params.devices = m_devices.data();
         model_params.split_mode = LLAMA_SPLIT_MODE_NONE;
     }
