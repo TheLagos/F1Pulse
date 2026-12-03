@@ -165,16 +165,6 @@ auto edit(const config::ConfigurationResult& current, const config::ModelInfo& m
     return std::move(*validated);
 }
 
-auto reconfigure(bool interactive, std::istream& input, std::ostream& output) -> bool
-{
-    if (!interactive)
-    {
-        return false;
-    }
-    output << "[R] Reconfigure or [Q] Quit: " << std::flush;
-    std::string answer;
-    return std::getline(input, answer) && (answer == "r" || answer == "R");
-}
 } // namespace
 
 auto select_model(const std::optional<std::filesystem::path>& positional, const std::filesystem::path& default_path,
@@ -294,7 +284,17 @@ auto run_setup(ai::IAIEngine& engine, const std::optional<std::filesystem::path>
                 errors << "Failed to initialize model: " << started.error().message << "\n";
             }
         }
-        if (!reconfigure(wizard, input, output))
+        if (!wizard)
+        {
+            return StartupStatus::Failed;
+        }
+        output << "[R] Reconfigure or [Q] Quit: " << std::flush;
+        std::string answer;
+        if (!std::getline(input, answer))
+        {
+            return input.eof() ? StartupStatus::Cancelled : StartupStatus::Failed;
+        }
+        if (answer != "r" && answer != "R")
         {
             return StartupStatus::Failed;
         }

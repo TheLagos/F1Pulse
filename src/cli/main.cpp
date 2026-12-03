@@ -4,7 +4,6 @@
 #include "configurator/HardwareInspector.hpp"
 
 #include <condition_variable>
-#include <cstdio>
 #include <filesystem>
 #include <iostream>
 #include <mutex>
@@ -15,10 +14,7 @@
 #include <variant>
 
 #ifdef _WIN32
-#define NOMINMAX
-#define WIN32_LEAN_AND_MEAN
-#include <windows.h>
-#include <io.h>
+#include "cli/WindowsConsole.hpp"
 #else
 #include <unistd.h>
 #endif
@@ -105,7 +101,8 @@ auto default_model_path() -> std::filesystem::path
 auto has_interactive_terminal() -> bool
 {
 #ifdef _WIN32
-    return _isatty(_fileno(stdin)) != 0 && _isatty(_fileno(stdout)) != 0;
+    return cli::is_console_handle(GetStdHandle(STD_INPUT_HANDLE)) &&
+           cli::is_console_handle(GetStdHandle(STD_OUTPUT_HANDLE));
 #else
     return isatty(STDIN_FILENO) != 0 && isatty(STDOUT_FILENO) != 0;
 #endif

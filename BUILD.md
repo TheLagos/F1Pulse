@@ -145,7 +145,7 @@ To check that the GPU is used, run `f1_pulse.exe 2> run.log` and look in `run.lo
 
 Then use `cmake --preset wvk` and `cmake --build --preset wvk`; the executable is in `D:\b\vk\src\cli\Release\`.
 
-CUDA and Metal can be selected with `-DF1_GPU_BACKEND=CUDA|METAL`. The configurator uses CPU mode when it cannot verify dedicated GPU memory for those backends.
+Select CUDA with `-DF1_GPU_BACKEND=CUDA`. The configurator uses CPU mode when it cannot verify dedicated GPU memory. For macOS builds, `-DF1_GPU_BACKEND=METAL` selects Metal. Model startup on macOS is unsupported because the configurator cannot determine effective available RAM.
 
 ## Troubleshooting
 
