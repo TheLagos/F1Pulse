@@ -91,4 +91,63 @@ TEST_SUITE("model")
         REQUIRE_FALSE(result.has_value());
         CHECK(result.error().code == ConfigCode::InvalidModel);
     }
+
+#ifdef _WIN32
+    TEST_CASE("Windows model paths reject unsafe forms before any filesystem probe")
+    {
+        const auto unexpected_probe = [](const std::filesystem::path&)
+        {
+            FAIL_CHECK("Unsafe path reached a drive or directory probe");
+            return false;
+        };
+        for (const auto path : {LR"(\\server.invalid\share\model.gguf)", LR"(\\?\UNC\server.invalid\share\model.gguf)",
+                                LR"(//server.invalid/share/model.gguf)", LR"(\\.\C:\models\model.gguf)",
+                                LR"(C:\models\model.gguf:stream)", LR"(C:\models.\child\model.gguf)",
+                                LR"(C:\models \child\model.gguf)", LR"(C:\models\NuL.gguf)", LR"(C:\models\CONIN$)",
+                                LR"(C:\models\COM1 .gguf)", L"C:\\LPT\u00B9\\model.gguf"})
+        {
+            CHECK_FALSE(detail::is_local_windows_model_path(path, unexpected_probe, unexpected_probe));
+        }
+    }
+
+    TEST_CASE("Windows model paths reject remote and ambiguous drive mappings before directory probes")
+    {
+        const auto unexpected_probe = [](const std::filesystem::path&)
+        {
+            FAIL_CHECK("Unverified drive reached a directory probe");
+            return false;
+        };
+        const auto mapped_drive = [](const std::filesystem::path& drive)
+        {
+            CHECK(drive == L"Z:");
+            return detail::is_direct_local_volume(LR"(\Device\Mup\server.invalid\share)");
+        };
+        CHECK_FALSE(detail::is_local_windows_model_path(LR"(Z:\models\model.gguf)", mapped_drive, unexpected_probe));
+        CHECK_FALSE(detail::is_direct_local_volume(LR"(\??\C:\models)"));
+        CHECK_FALSE(detail::is_direct_local_volume(LR"(\Device\HarddiskVolume1\models)"));
+        CHECK_FALSE(detail::is_direct_local_volume(L""));
+    }
+
+    TEST_CASE("Windows model paths stop at reparse parents and allow plain local directories")
+    {
+        const auto local_drive = [](const std::filesystem::path& drive)
+        {
+            CHECK(drive == L"C:");
+            return detail::is_direct_local_volume(LR"(\Device\HarddiskVolume1)");
+        };
+        const auto reparse_directory = [](const std::filesystem::path& parent)
+        {
+            CHECK(parent == LR"(C:\link)");
+            return false;
+        };
+        const auto plain_directory = [](const std::filesystem::path& parent)
+        {
+            CHECK(parent == LR"(C:\models)");
+            return true;
+        };
+        CHECK_FALSE(
+            detail::is_local_windows_model_path(LR"(C:\link\child\model.gguf)", local_drive, reparse_directory));
+        CHECK(detail::is_local_windows_model_path(LR"(C:\models\model.gguf)", local_drive, plain_directory));
+    }
+#endif
 }

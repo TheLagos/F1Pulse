@@ -9,8 +9,11 @@ using namespace f1_pulse::config::test;
 namespace
 {
 constexpr std::string_view TensorName = "preflight.tensor";
+constexpr std::string_view MetadataName = "fixture.tokens";
+constexpr char OtherMetadataName[] = "fixture.marker";
+constexpr std::string_view TestControl = "\x1b[0m";
 
-void write_tensor_model(const std::filesystem::path& path)
+void write_tensor_model(const std::filesystem::path& path, const char* extra_key = nullptr)
 {
     const std::unique_ptr<gguf_context, decltype(&gguf_free)> file(gguf_init_empty(), gguf_free);
     REQUIRE(file);
@@ -18,7 +21,11 @@ void write_tensor_model(const std::filesystem::path& path)
     gguf_set_val_u32(file.get(), "llama.context_length", 8192);
     gguf_set_val_u32(file.get(), "general.alignment", 32);
     const char* tokens[]{"example", ""};
-    gguf_set_arr_str(file.get(), "fixture.tokens", tokens, 2);
+    gguf_set_arr_str(file.get(), MetadataName.data(), tokens, 2);
+    if (extra_key != nullptr)
+    {
+        gguf_set_val_u32(file.get(), extra_key, 1);
+    }
 
     const std::unique_ptr<ggml_context, decltype(&ggml_free)> tensors(ggml_init({4096, nullptr, false}), ggml_free);
     REQUIRE(tensors);
@@ -30,6 +37,35 @@ void write_tensor_model(const std::filesystem::path& path)
     const std::string filename(utf8.begin(), utf8.end());
     REQUIRE(gguf_write_to_file(file.get(), filename.c_str(), false));
 }
+
+class GgmlLogCapture
+{
+  public:
+    GgmlLogCapture()
+    {
+        ggml_log_get(&previous_callback, &previous_data);
+        ggml_log_set(
+            [](ggml_log_level, const char* text, void* data)
+            {
+                auto& capture = *static_cast<GgmlLogCapture*>(data);
+                capture.saw_control |= std::string_view(text).find(TestControl) != std::string_view::npos;
+            },
+            this);
+    }
+
+    ~GgmlLogCapture()
+    {
+        ggml_log_set(previous_callback, previous_data);
+    }
+    GgmlLogCapture(const GgmlLogCapture&) = delete;
+    auto operator=(const GgmlLogCapture&) -> GgmlLogCapture& = delete;
+
+    bool saw_control{};
+
+  private:
+    ggml_log_callback previous_callback{};
+    void* previous_data{};
+};
 } // namespace
 
 TEST_SUITE("model")
@@ -63,6 +99,57 @@ TEST_SUITE("model")
         const auto result = inspect_model(path);
         REQUIRE_FALSE(result.has_value());
         CHECK(result.error().code == ConfigCode::InvalidModel);
+    }
+
+    TEST_CASE("malformed metadata and tensor names cannot reach GGUF diagnostics with terminal controls")
+    {
+        const TempDirectory temporary;
+        const auto path = temporary.dir / "unsafe-name.gguf";
+        for (const bool metadata_key : {true, false})
+        {
+            CAPTURE(metadata_key);
+            write_tensor_model(path, metadata_key ? OtherMetadataName : nullptr);
+            {
+                std::fstream file(path, std::ios::binary | std::ios::in | std::ios::out);
+                const std::string bytes{std::istreambuf_iterator<char>(file), std::istreambuf_iterator<char>()};
+                const auto name = metadata_key ? MetadataName : TensorName;
+                const auto offset = bytes.find(name);
+                REQUIRE(offset != std::string::npos);
+                std::string unsafe(name);
+                unsafe.replace(0, TestControl.size(), TestControl);
+                file.seekp(static_cast<std::streamoff>(offset));
+                file.write(unsafe.data(), static_cast<std::streamsize>(unsafe.size()));
+                if (metadata_key)
+                {
+                    const auto duplicate = bytes.find(OtherMetadataName);
+                    REQUIRE(duplicate != std::string::npos);
+                    REQUIRE(std::string_view(OtherMetadataName).size() == unsafe.size());
+                    file.seekp(static_cast<std::streamoff>(duplicate));
+                    file.write(unsafe.data(), static_cast<std::streamsize>(unsafe.size()));
+                }
+                else
+                {
+                    const auto tensor_type = offset + name.size() + sizeof(uint32_t) + 3 * sizeof(int64_t);
+                    constexpr uint32_t invalid_type = GGML_TYPE_COUNT;
+                    file.seekp(static_cast<std::streamoff>(tensor_type));
+                    file.write(reinterpret_cast<const char*>(&invalid_type), sizeof(invalid_type));
+                }
+                REQUIRE(file.good());
+            }
+            GgmlLogCapture capture;
+            const auto result = inspect_model(path);
+            CHECK_FALSE(capture.saw_control);
+            REQUIRE_FALSE(result.has_value());
+            CHECK(result.error().code == ConfigCode::InvalidModel);
+        }
+    }
+
+    TEST_CASE("bounded preflight accepts printable UTF-8 in optional metadata names")
+    {
+        const TempDirectory temporary;
+        const auto path = temporary.dir / "printable-key.gguf";
+        write_tensor_model(path, "fixture.\xc3\xa9");
+        CHECK(inspect_model(path).has_value());
     }
 
     TEST_CASE("bounded preflight reports malformed metadata for a zero tensor dimension")

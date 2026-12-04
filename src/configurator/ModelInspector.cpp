@@ -4,6 +4,7 @@
 
 #include <algorithm>
 #include <array>
+#include <bit>
 #include <cstdio>
 #include <cstring>
 #include <limits>
@@ -27,6 +28,86 @@
 
 namespace f1_pulse::config
 {
+#ifdef _WIN32
+namespace detail
+{
+namespace
+{
+auto is_unsafe_windows_component(const std::filesystem::path& component) -> bool
+{
+    const std::wstring_view name = component.native();
+    // Win32 can trim the end of a probed prefix differently from the complete path.
+    if (name.empty() || name.back() == L'.' || name.back() == L' ')
+    {
+        return true;
+    }
+
+    auto stem = name.substr(0, name.find(L'.'));
+    const auto end = stem.find_last_not_of(L' ');
+    if (end == stem.npos)
+    {
+        return false;
+    }
+    stem = stem.substr(0, end + 1);
+    const auto equals = [](std::wstring_view candidate, std::wstring_view device)
+    {
+        return candidate.size() == device.size() &&
+               CompareStringOrdinal(candidate.data(), static_cast<int>(candidate.size()), device.data(),
+                                    static_cast<int>(device.size()), TRUE) == CSTR_EQUAL;
+    };
+    constexpr std::wstring_view devices[]{L"CON", L"PRN", L"AUX", L"NUL", L"CONIN$", L"CONOUT$"};
+    return std::ranges::any_of(devices, [&](std::wstring_view device) { return equals(stem, device); }) ||
+           (stem.size() == 4 && (equals(stem.substr(0, 3), L"COM") || equals(stem.substr(0, 3), L"LPT")) &&
+            std::wstring_view(L"0123456789\u00B9\u00B2\u00B3").find(stem.back()) != std::wstring_view::npos);
+}
+} // namespace
+
+auto is_direct_local_volume(std::wstring_view device_target) -> bool
+{
+    constexpr std::wstring_view local_devices[]{LR"(\Device\HarddiskVolume)", LR"(\Device\CdRom)",
+                                                LR"(\Device\Floppy)"};
+    return std::ranges::any_of(local_devices,
+                               [&](std::wstring_view prefix)
+                               {
+                                   if (!device_target.starts_with(prefix))
+                                   {
+                                       return false;
+                                   }
+                                   const auto suffix = device_target.substr(prefix.size());
+                                   return !suffix.empty() && suffix.find_first_not_of(L"0123456789") == suffix.npos;
+                               });
+}
+
+auto is_local_windows_model_path(const std::filesystem::path& absolute_path, WindowsPathCheck is_local_drive,
+                                 WindowsPathCheck is_plain_directory) -> bool
+{
+    const auto& name = absolute_path.native();
+    const auto drive_letter = [](wchar_t ch) { return (ch >= L'A' && ch <= L'Z') || (ch >= L'a' && ch <= L'z'); };
+    if (name.size() < 4 || !drive_letter(name[0]) || name[1] != L':' || (name[2] != L'\\' && name[2] != L'/') ||
+        name.find(L':', 2) != name.npos)
+    {
+        return false;
+    }
+    const auto relative = absolute_path.relative_path();
+    if (std::ranges::any_of(relative, is_unsafe_windows_component) || !is_local_drive(absolute_path.root_name()))
+    {
+        return false;
+    }
+
+    auto directory = absolute_path.root_path();
+    for (const auto& component : relative.parent_path())
+    {
+        directory /= component;
+        if (!is_plain_directory(directory))
+        {
+            return false;
+        }
+    }
+    return true;
+}
+} // namespace detail
+#endif
+
 namespace
 {
 using File = std::unique_ptr<std::FILE, decltype(&std::fclose)>;
@@ -37,17 +118,73 @@ struct LocalFile
     uint64_t size;
 };
 
+#ifdef _WIN32
+auto absolute_windows_path(const std::filesystem::path& path) -> std::optional<std::filesystem::path>
+{
+    const auto& name = path.native();
+    const auto is_separator = [](wchar_t c) { return c == L'\\' || c == L'/'; };
+    if (name.size() >= 2 && is_separator(name[0]) && is_separator(name[1]))
+    {
+        return std::nullopt; // UNC and device namespace paths.
+    }
+
+    const auto size = GetFullPathNameW(path.c_str(), 0, nullptr, nullptr);
+    if (size == 0)
+    {
+        return std::nullopt;
+    }
+    std::wstring absolute(size, L'\0');
+    const auto written = GetFullPathNameW(path.c_str(), size, absolute.data(), nullptr);
+    if (written == 0 || written >= size)
+    {
+        return std::nullopt;
+    }
+    absolute.resize(written);
+    return std::filesystem::path(std::move(absolute));
+}
+
+auto is_local_drive(const std::filesystem::path& drive) -> bool
+{
+    // Inspect the DOS-device mapping before opening any path on the volume.
+    std::array<wchar_t, 512> target{};
+    return QueryDosDeviceW(drive.c_str(), target.data(), static_cast<DWORD>(target.size())) != 0 &&
+           detail::is_direct_local_volume(target.data());
+}
+
+auto is_plain_directory(const std::filesystem::path& path) -> bool
+{
+    const auto attributes = GetFileAttributesW(path.c_str());
+    return attributes != INVALID_FILE_ATTRIBUTES &&
+           (attributes & (FILE_ATTRIBUTE_DIRECTORY | FILE_ATTRIBUTE_REPARSE_POINT)) == FILE_ATTRIBUTE_DIRECTORY;
+}
+#endif
+
 auto open_local_file(const std::filesystem::path& path) -> Result<LocalFile>
 {
     const ConfigError invalid_path{ConfigCode::InvalidPath, "Select a readable regular GGUF file that is not a link."};
-    std::error_code error;
-    if (path.native().find(std::filesystem::path::value_type{}) != std::filesystem::path::string_type::npos ||
-        !std::filesystem::is_regular_file(std::filesystem::symlink_status(path, error)))
+    if (path.empty() ||
+        path.native().find(std::filesystem::path::value_type{}) != std::filesystem::path::string_type::npos)
     {
         return std::unexpected(invalid_path);
     }
 #ifdef _WIN32
-    const auto handle = CreateFileW(path.c_str(), GENERIC_READ, FILE_SHARE_READ, nullptr, OPEN_EXISTING,
+    const auto absolute = absolute_windows_path(path);
+    if (!absolute || !detail::is_local_windows_model_path(*absolute, is_local_drive, is_plain_directory))
+    {
+        return std::unexpected(ConfigError{ConfigCode::InvalidPath,
+                                           "Select a GGUF file on a verified local drive without directory links."});
+    }
+    const auto& inspected_path = *absolute;
+#else
+    const auto& inspected_path = path;
+#endif
+    std::error_code error;
+    if (!std::filesystem::is_regular_file(std::filesystem::symlink_status(inspected_path, error)))
+    {
+        return std::unexpected(invalid_path);
+    }
+#ifdef _WIN32
+    const auto handle = CreateFileW(inspected_path.c_str(), GENERIC_READ, FILE_SHARE_READ, nullptr, OPEN_EXISTING,
                                     FILE_FLAG_OPEN_REPARSE_POINT | FILE_FLAG_SEQUENTIAL_SCAN, nullptr);
     if (handle == INVALID_HANDLE_VALUE)
     {
@@ -74,7 +211,7 @@ auto open_local_file(const std::filesystem::path& path) -> Result<LocalFile>
         return std::unexpected(invalid_path);
     }
 #else
-    const auto fd = open(path.c_str(), O_RDONLY | O_CLOEXEC | O_NOFOLLOW | O_NONBLOCK);
+    const auto fd = open(inspected_path.c_str(), O_RDONLY | O_CLOEXEC | O_NOFOLLOW | O_NONBLOCK);
     if (fd == -1)
     {
         return std::unexpected(invalid_path);
@@ -96,7 +233,7 @@ auto open_local_file(const std::filesystem::path& path) -> Result<LocalFile>
     return LocalFile{File(stream, std::fclose), size};
 }
 
-// This cursor traverses only the metadata prefix needed to check the two unsafe reader inputs.
+// This cursor validates the bounded metadata prefix before passing it to the reader.
 // Replaying the same bytes prevents a second read from replacing an inspected type or dimension.
 constexpr uint64_t MaxMetadataBytes = uint64_t{64} << 20;
 constexpr uint64_t MaxKeys = 4096;
@@ -176,6 +313,49 @@ auto skip_values(MetadataPrefix& prefix, uint32_t type, uint64_t count) -> bool
     return width != 0 && count <= prefix.remaining() / width && prefix.take(count * width).has_value();
 }
 
+auto is_safe_diagnostic_name(std::string_view name) -> bool
+{
+    // The pinned reader can log these names verbatim. Validate UTF-8 and exclude display controls.
+    constexpr uint32_t min_codepoint[]{0x80, 0x800, 0x10000};
+    while (!name.empty())
+    {
+        const auto lead = static_cast<unsigned char>(name.front());
+        name.remove_prefix(1);
+        uint32_t codepoint = lead;
+        if (lead >= 0x80)
+        {
+            const auto width = std::countl_one(lead);
+            if (width < 2 || width > 4 || name.size() < static_cast<std::size_t>(width - 1))
+            {
+                return false;
+            }
+            codepoint = lead & (0x7Fu >> width);
+            for (int i = 1; i < width; ++i)
+            {
+                const auto byte = static_cast<unsigned char>(name.front());
+                if ((byte & 0xC0) != 0x80)
+                {
+                    return false;
+                }
+                codepoint = (codepoint << 6) | (byte & 0x3F);
+                name.remove_prefix(1);
+            }
+            if (codepoint < min_codepoint[width - 2] || codepoint > 0x10FFFF ||
+                (codepoint >= 0xD800 && codepoint <= 0xDFFF))
+            {
+                return false;
+            }
+        }
+        if (codepoint < 0x20 || (codepoint >= 0x7F && codepoint <= 0x9F) || codepoint == 0x061C ||
+            codepoint == 0x200E || codepoint == 0x200F || (codepoint >= 0x2028 && codepoint <= 0x202E) ||
+            (codepoint >= 0x2066 && codepoint <= 0x2069))
+        {
+            return false;
+        }
+    }
+    return true;
+}
+
 auto scan_metadata(MetadataPrefix& prefix) -> bool
 {
     const bool magic = prefix.take(4) == GGUF_MAGIC;
@@ -189,8 +369,7 @@ auto scan_metadata(MetadataPrefix& prefix) -> bool
     for (uint64_t i = 0; i < keys; ++i)
     {
         const auto key = prefix.string();
-        // The pinned reader uses C-string comparisons for key lookup.
-        if (!key || key->find('\0') != std::string_view::npos)
+        if (!key || !is_safe_diagnostic_name(*key))
         {
             return false;
         }
@@ -213,8 +392,9 @@ auto scan_metadata(MetadataPrefix& prefix) -> bool
 
     for (uint64_t i = 0; i < tensors; ++i)
     {
+        const auto name = prefix.string();
         uint32_t rank{};
-        if (!prefix.string() || !prefix.read(rank) || rank > GGML_MAX_DIMS)
+        if (!name || !is_safe_diagnostic_name(*name) || !prefix.read(rank) || rank > GGML_MAX_DIMS)
         {
             return false;
         }
