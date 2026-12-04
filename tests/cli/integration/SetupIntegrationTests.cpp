@@ -8,6 +8,7 @@
 #include <memory>
 #endif
 
+#include <fstream>
 #include <sstream>
 
 namespace cli = f1_pulse::cli;
@@ -96,6 +97,84 @@ TEST_CASE("Metal startup with unknown effective RAM fails before loading")
     CHECK(errors.str().find("Effective available RAM is unknown.") != std::string::npos);
     CHECK(engine.calls == 0);
     CHECK_FALSE(buffer.read);
+}
+
+TEST_CASE("setup checks minimum RAM before inspecting malformed metadata")
+{
+    const fixture::TempDirectory temp;
+    const auto model = temp.dir / "malformed.gguf";
+    {
+        std::ofstream file(model, std::ios::binary);
+        file << "not a GGUF";
+        REQUIRE(file.good());
+    }
+    fixture::ConfigFixture f;
+    for (const auto available :
+         {std::optional<uint64_t>{}, std::optional<uint64_t>{3 * fixture::GiB},
+          std::optional<uint64_t>{3 * fixture::GiB + 1}, std::optional<uint64_t>{3 * fixture::GiB + 2}})
+    {
+        CAPTURE(available.has_value());
+        CAPTURE(available.value_or(0));
+        f.hardware.effective_available_ram = available;
+        FakeEngine engine;
+        NoReadBuffer buffer;
+        std::istream input(&buffer);
+        std::ostringstream output;
+        std::ostringstream errors;
+        CHECK(cli::run_setup(engine, model, {}, false, f.hardware, f.backend, input, output, errors) ==
+              cli::StartupStatus::Failed);
+        const auto diagnostic = errors.str();
+        if (!available)
+        {
+            CHECK(diagnostic.find("Effective available RAM is unknown.") != std::string::npos);
+        }
+        else if (*available < 3 * fixture::GiB + 2)
+        {
+            CHECK(diagnostic.find("Insufficient available RAM after reserve.") != std::string::npos);
+            CHECK(diagnostic.find("Invalid or truncated GGUF metadata") == std::string::npos);
+        }
+        else
+        {
+            CHECK(diagnostic.find("Invalid or truncated GGUF metadata") != std::string::npos);
+        }
+        CHECK(engine.calls == 0);
+        CHECK_FALSE(buffer.read);
+    }
+}
+
+TEST_CASE("reconfiguration uses fresh RAM and backend readings")
+{
+    const fixture::TempDirectory temp;
+    const auto model = temp.dir / "valid.gguf";
+    fixture::write_gguf(model, fixture::MetadataFixture::Valid);
+    const fixture::ConfigFixture f;
+    for (const bool recovers : {true, false})
+    {
+        CAPTURE(recovers);
+        int probes = 0;
+        const auto read_resources = [&]
+        {
+            const bool first = ++probes == 1;
+            auto hardware = f.hardware;
+            if (first == recovers)
+            {
+                hardware.effective_available_ram = 3 * fixture::GiB;
+            }
+            auto backends = first ? f.backend : f1_pulse::config::BackendInfo{};
+            return cli::SetupResources{hardware, std::move(backends)};
+        };
+        FakeEngine engine;
+        std::istringstream input(recovers ? "\nr\n\na\nq\n" : "\na\nr\n\nq\n");
+        std::ostringstream output;
+        std::ostringstream errors;
+        CHECK(cli::run_setup(engine, {}, model, true, read_resources, input, output, errors) ==
+              cli::StartupStatus::Failed);
+        CHECK(probes == 2);
+        CHECK(engine.calls == 1);
+        CHECK(engine.received.gpu_layers == (recovers ? 0 : -1));
+        CHECK(output.str().find("[A] Accept") != std::string::npos);
+        CHECK(errors.str().find("Insufficient available RAM after reserve.") != std::string::npos);
+    }
 }
 
 #ifdef _WIN32

@@ -29,6 +29,27 @@ auto estimate_model_bytes(uint64_t file_bytes) -> Result<uint64_t>
     return quotient * 6 + tail + GiB;
 }
 
+auto assess_host_ram(std::optional<uint64_t> available_ram, uint64_t file_bytes) -> Result<HostRamAssessment>
+{
+    if (!available_ram)
+    {
+        return std::unexpected(ConfigError{ConfigCode::UnknownResources, "Effective available RAM is unknown."});
+    }
+    const auto required = estimate_model_bytes(file_bytes);
+    if (!required)
+    {
+        return std::unexpected(required.error());
+    }
+    const auto ram = make_budget(*available_ram, 2 * GiB);
+    if (*required > ram.budget)
+    {
+        return std::unexpected(ConfigError{ConfigCode::InsufficientResources,
+                                           "Insufficient available RAM after reserve.", ram, *required,
+                                           *required - ram.budget});
+    }
+    return HostRamAssessment{ram, *required};
+}
+
 auto verified_gpu_index(const BackendInfo& backends) -> std::expected<std::size_t, GpuReason>
 {
     std::optional<std::size_t> dedicated;
@@ -116,24 +137,13 @@ auto assess_resources(const ModelInfo& model, const HardwareInfo& hardware, cons
         return std::unexpected(ConfigError{
             ConfigCode::UnsupportedModel, "Model metadata must establish a training context of at least 1024 tokens."});
     }
-    if (!hardware.effective_available_ram)
+    const auto host = assess_host_ram(hardware.effective_available_ram, model.file_bytes);
+    if (!host)
     {
-        return std::unexpected(ConfigError{ConfigCode::UnknownResources, "Effective available RAM is unknown."});
+        return std::unexpected(host.error());
     }
-    const auto required = estimate_model_bytes(model.file_bytes);
-    if (!required)
-    {
-        return std::unexpected(required.error());
-    }
-    const auto ram = make_budget(*hardware.effective_available_ram, 2 * GiB);
-    if (*required > ram.budget)
-    {
-        return std::unexpected(ConfigError{ConfigCode::InsufficientResources,
-                                           "Insufficient available RAM after reserve.", ram, *required,
-                                           *required - ram.budget});
-    }
-    const auto gpu = assess_gpu_budget(backends, *required);
+    const auto gpu = assess_gpu_budget(backends, host->required);
     const auto reason = gpu.device_index ? GpuReason::Fits : gpu.device_index.error();
-    return ResourceAssessment{ram, *required, gpu.vram, reason};
+    return ResourceAssessment{host->ram, host->required, gpu.vram, reason};
 }
 } // namespace f1_pulse::config

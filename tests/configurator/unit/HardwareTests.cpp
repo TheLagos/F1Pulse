@@ -4,6 +4,7 @@
 #include "doctest.h"
 
 #include <array>
+#include <sstream>
 
 using namespace f1_pulse::config;
 using namespace f1_pulse::config::test;
@@ -51,4 +52,27 @@ TEST_SUITE("hardware")
         REQUIRE(result.has_value());
         CHECK(*result == 0);
     }
+
+#ifdef __linux__
+    TEST_CASE("cgroup mount roots with parent components cannot map a namespace member")
+    {
+        for (const auto root : {"/..", "/\\056\\056", "/a/../b"})
+        {
+            CAPTURE(root);
+            const auto member = std::string_view(root) == "/a/../b" ? "/b" : "/";
+            std::istringstream mounts(std::string("20 1 0:20 ") + root + " /ancestor rw - cgroup2 cgroup rw\n");
+            CHECK_FALSE(resolve_cgroup(mounts, member).has_value());
+        }
+    }
+
+    TEST_CASE("cgroup mapping skips unreliable roots and keeps valid escaped paths")
+    {
+        std::istringstream mounts("20 1 0:20 /.. /ancestor rw - cgroup2 cgroup rw\n"
+                                  "21 1 0:21 /job..name /valid\\040mount rw - cgroup2 cgroup rw\n");
+        const auto match = resolve_cgroup(mounts, "/job..name/child");
+        REQUIRE(match.has_value());
+        CHECK(match->root == "/valid mount");
+        CHECK(match->directory == "/valid mount/child");
+    }
+#endif
 }

@@ -210,20 +210,30 @@ auto initialize_once(ai::IAIEngine& engine, const ai::EngineConfig& configuratio
 }
 
 auto run_setup(ai::IAIEngine& engine, const std::optional<std::filesystem::path>& positional,
-               const std::filesystem::path& default_path, bool interactive, const config::HardwareInfo& hardware,
-               const config::BackendInfo& backends, std::istream& input, std::ostream& output, std::ostream& errors)
-    -> StartupStatus
+               const std::filesystem::path& default_path, bool interactive,
+               const std::function<SetupResources()>& read_resources, std::istream& input, std::ostream& output,
+               std::ostream& errors) -> StartupStatus
 {
     const bool wizard = interactive && !positional;
-    show_hardware(hardware, backends, output);
     for (;;)
     {
+        const auto [hardware, backends] = read_resources();
+        show_hardware(hardware, backends, output);
         const auto selection = select_model(positional, default_path, wizard, input, output);
         if (selection && !*selection)
         {
             return StartupStatus::Cancelled;
         }
-        const auto model = selection ? config::inspect_model(**selection) : std::unexpected(selection.error());
+        const auto model = selection.and_then(
+            [&](const auto& path) -> config::Result<config::ModelInfo>
+            {
+                // Even the smallest nonempty model must fit before buffering its metadata.
+                if (const auto minimum = config::assess_host_ram(hardware.effective_available_ram, 1); !minimum)
+                {
+                    return std::unexpected(minimum.error());
+                }
+                return config::inspect_model(*path);
+            });
         auto profile = model ? config::recommend(*model, hardware, backends) : std::unexpected(model.error());
         if (!profile)
         {
@@ -299,5 +309,15 @@ auto run_setup(ai::IAIEngine& engine, const std::optional<std::filesystem::path>
             return StartupStatus::Failed;
         }
     }
+}
+
+auto run_setup(ai::IAIEngine& engine, const std::optional<std::filesystem::path>& positional,
+               const std::filesystem::path& default_path, bool interactive, const config::HardwareInfo& hardware,
+               const config::BackendInfo& backends, std::istream& input, std::ostream& output, std::ostream& errors)
+    -> StartupStatus
+{
+    return run_setup(
+        engine, positional, default_path, interactive, [&] { return SetupResources{hardware, backends}; }, input,
+        output, errors);
 }
 } // namespace f1_pulse::cli

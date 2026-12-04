@@ -133,22 +133,21 @@ auto decode_mount_path(std::string_view field) -> fs::path
         }
         path += field[i];
     }
-    return fs::path(path).lexically_normal();
+    return fs::path(path);
 }
 
-struct CgroupMount
+auto is_absolute_without_parent(const fs::path& path) -> bool
 {
-    fs::path root;
-    fs::path directory;
-};
+    return path.is_absolute() && std::ranges::find(path, fs::path("..")) == path.end();
+}
+} // namespace
 
-auto resolve_cgroup(const fs::path& member) -> std::optional<CgroupMount>
+auto resolve_cgroup(std::istream& mounts, const fs::path& member) -> std::optional<CgroupMount>
 {
-    if (!member.is_absolute() || std::ranges::find(member, fs::path("..")) != member.end())
+    if (!is_absolute_without_parent(member))
     {
         return {};
     }
-    std::ifstream mounts("/proc/self/mountinfo");
     std::string line;
     std::optional<CgroupMount> best;
     std::size_t best_root_length = std::numeric_limits<std::size_t>::max();
@@ -165,8 +164,15 @@ auto resolve_cgroup(const fs::path& member) -> std::optional<CgroupMount>
         {
             continue;
         }
-        const auto root = decode_mount_path(root_field);
-        const auto mount = decode_mount_path(mount_field);
+        const auto decoded_root = decode_mount_path(root_field);
+        const auto decoded_mount = decode_mount_path(mount_field);
+        // An inherited mount can show a root outside the process's cgroup namespace.
+        if (!is_absolute_without_parent(decoded_root) || !is_absolute_without_parent(decoded_mount))
+        {
+            continue;
+        }
+        const auto root = decoded_root.lexically_normal();
+        const auto mount = decoded_mount.lexically_normal();
         const auto relative = member.lexically_relative(root);
         if (!relative.empty() && *relative.begin() != ".." && root.native().size() < best_root_length)
         {
@@ -177,6 +183,8 @@ auto resolve_cgroup(const fs::path& member) -> std::optional<CgroupMount>
     return best;
 }
 
+namespace
+{
 void apply_cgroup(HardwareInfo& hardware)
 {
     std::ifstream memberships("/proc/self/cgroup");
@@ -193,7 +201,8 @@ void apply_cgroup(HardwareInfo& hardware)
     {
         return; // No unified hierarchy. Only cgroup v2 is supported.
     }
-    const auto mount = resolve_cgroup(fs::path(line.substr(3)));
+    std::ifstream mounts("/proc/self/mountinfo");
+    const auto mount = resolve_cgroup(mounts, fs::path(line.substr(3)));
     std::error_code error;
     if (!mount || !fs::is_directory(mount->directory, error))
     {

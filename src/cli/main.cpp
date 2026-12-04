@@ -123,9 +123,10 @@ int main(int argc, char** argv)
     const auto model = argc > 1 ? std::optional{std::filesystem::path(argv[1])} : std::nullopt;
 
     ai::LlamaEngine engine;
-    const auto status =
-        cli::run_setup(engine, model, default_model_path(), has_interactive_terminal(), config::inspect_hardware(),
-                       config::inspect_backends(), std::cin, std::cout, std::cerr);
+    const auto status = cli::run_setup(
+        engine, model, default_model_path(), has_interactive_terminal(),
+        [] { return cli::SetupResources{config::inspect_hardware(), config::inspect_backends()}; }, std::cin, std::cout,
+        std::cerr);
     if (status != cli::StartupStatus::Ready)
     {
         return status == cli::StartupStatus::Cancelled ? 0 : 1;
