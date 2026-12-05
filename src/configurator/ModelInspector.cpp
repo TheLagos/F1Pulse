@@ -26,6 +26,15 @@
 #include <unistd.h>
 #endif
 
+#ifdef __linux__
+#include <fstream>
+#include <linux/magic.h>
+#include <linux/openat2.h>
+#include <sstream>
+#include <sys/syscall.h>
+#include <sys/vfs.h>
+#endif
+
 namespace f1_pulse::config
 {
 #ifdef _WIN32
@@ -106,6 +115,48 @@ auto is_local_windows_model_path(const std::filesystem::path& absolute_path, Win
     return true;
 }
 } // namespace detail
+#elif defined(__linux__)
+namespace detail
+{
+auto classify_linux_filesystem(std::istream& mountinfo, std::string_view mount_id) -> LinuxFilesystem
+{
+    if (mount_id.empty())
+    {
+        return LinuxFilesystem::Unknown;
+    }
+    for (std::string line; std::getline(mountinfo, line);)
+    {
+        const std::string_view record(line);
+        const auto id_end = record.find(' ');
+        if (record.substr(0, id_end) != mount_id)
+        {
+            continue;
+        }
+        const auto separator = record.find(" - ", id_end);
+        if (separator == std::string_view::npos)
+        {
+            break;
+        }
+        const auto trailing_fields = record.substr(separator + 3);
+        const auto type_end = trailing_fields.find(' ');
+        if (type_end == std::string_view::npos)
+        {
+            break;
+        }
+        const auto type = trailing_fields.substr(0, type_end);
+        if (type == "ext2" || type == "ext3" || type == "ext4" || type == "xfs" || type == "btrfs" || type == "tmpfs")
+        {
+            return LinuxFilesystem::Local;
+        }
+        if (type == "nfs" || type == "nfs4" || type == "smbfs" || type == "cifs" || type == "smb3" || type == "9p")
+        {
+            return LinuxFilesystem::Network;
+        }
+        break;
+    }
+    return LinuxFilesystem::Unknown;
+}
+} // namespace detail
 #endif
 
 namespace
@@ -157,6 +208,103 @@ auto is_plain_directory(const std::filesystem::path& path) -> bool
     return attributes != INVALID_FILE_ATTRIBUTES &&
            (attributes & (FILE_ATTRIBUTE_DIRECTORY | FILE_ATTRIBUTE_REPARSE_POINT)) == FILE_ATTRIBUTE_DIRECTORY;
 }
+#elif defined(__linux__)
+class FileDescriptor
+{
+  public:
+    explicit FileDescriptor(int fd) : fd_(fd)
+    {
+    }
+
+    ~FileDescriptor()
+    {
+        if (fd_ != -1)
+        {
+            close(fd_);
+        }
+    }
+
+    FileDescriptor(const FileDescriptor&) = delete;
+    auto operator=(const FileDescriptor&) -> FileDescriptor& = delete;
+
+    auto get() const -> int
+    {
+        return fd_;
+    }
+    void release()
+    {
+        fd_ = -1;
+    }
+
+  private:
+    int fd_;
+};
+
+auto read_mount_id(std::istream& fdinfo) -> std::string
+{
+    for (std::string line; std::getline(fdinfo, line);)
+    {
+        std::istringstream fields(line);
+        std::string key, id;
+        if (fields >> key >> id && key == "mnt_id:")
+        {
+            return id;
+        }
+    }
+    return {};
+}
+
+auto open_linux_model_file(const std::filesystem::path& path, const ConfigError& invalid_path) -> Result<LocalFile>
+{
+    // Pin the file without opening it for reading or following links in the user path.
+    const struct open_how how{.flags = O_PATH | O_CLOEXEC, .mode = 0, .resolve = RESOLVE_NO_SYMLINKS};
+    const FileDescriptor candidate(static_cast<int>(syscall(SYS_openat2, AT_FDCWD, path.c_str(), &how, sizeof(how))));
+    struct stat original{};
+    if (candidate.get() == -1 || fstat(candidate.get(), &original) != 0 || !S_ISREG(original.st_mode))
+    {
+        return std::unexpected(invalid_path);
+    }
+
+    const ConfigError unverified_file{ConfigCode::InvalidPath, "Could not verify the opened local GGUF file."};
+    const FileDescriptor proc_fds(open("/proc/self/fd", O_PATH | O_CLOEXEC | O_DIRECTORY));
+    struct statfs proc_info{};
+    if (proc_fds.get() == -1 || fstatfs(proc_fds.get(), &proc_info) != 0 || proc_info.f_type != PROC_SUPER_MAGIC)
+    {
+        return std::unexpected(unverified_file);
+    }
+
+    // 9P can report the server's filesystem magic. Use the kernel's mount type for this descriptor.
+    const auto entry = std::to_string(candidate.get());
+    std::ifstream fdinfo("/proc/self/fdinfo/" + entry);
+    std::ifstream mountinfo("/proc/self/mountinfo");
+    switch (detail::classify_linux_filesystem(mountinfo, read_mount_id(fdinfo)))
+    {
+    case detail::LinuxFilesystem::Network:
+        return std::unexpected(ConfigError{ConfigCode::InvalidPath, "Network and 9P filesystems are unsupported."});
+    case detail::LinuxFilesystem::Unknown:
+        return std::unexpected(
+            ConfigError{ConfigCode::InvalidPath, "The GGUF filesystem could not be verified as local."});
+    case detail::LinuxFilesystem::Local:
+        break;
+    }
+
+    // Reopen the held descriptor through procfs. The user path is not resolved again.
+    FileDescriptor readable(openat(proc_fds.get(), entry.c_str(), O_RDONLY | O_CLOEXEC | O_NONBLOCK | O_NOCTTY));
+    struct stat reopened{};
+    if (readable.get() == -1 || fstat(readable.get(), &reopened) != 0 || !S_ISREG(reopened.st_mode) ||
+        reopened.st_dev != original.st_dev || reopened.st_ino != original.st_ino ||
+        !std::in_range<uint64_t>(reopened.st_size))
+    {
+        return std::unexpected(unverified_file);
+    }
+    auto* stream = fdopen(readable.get(), "rb");
+    if (stream == nullptr)
+    {
+        return std::unexpected(invalid_path);
+    }
+    readable.release(); // The stream now owns the descriptor.
+    return LocalFile{File(stream, std::fclose), static_cast<uint64_t>(reopened.st_size)};
+}
 #endif
 
 auto open_local_file(const std::filesystem::path& path) -> Result<LocalFile>
@@ -167,6 +315,9 @@ auto open_local_file(const std::filesystem::path& path) -> Result<LocalFile>
     {
         return std::unexpected(invalid_path);
     }
+#ifdef __linux__
+    return open_linux_model_file(path, invalid_path);
+#else
 #ifdef _WIN32
     const auto absolute = absolute_windows_path(path);
     if (!absolute || !detail::is_local_windows_model_path(*absolute, is_local_drive, is_plain_directory))
@@ -231,6 +382,7 @@ auto open_local_file(const std::filesystem::path& path) -> Result<LocalFile>
     }
 #endif
     return LocalFile{File(stream, std::fclose), size};
+#endif
 }
 
 // This cursor validates the bounded metadata prefix before passing it to the reader.

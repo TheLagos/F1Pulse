@@ -1,6 +1,10 @@
 #include "GgufFixture.hpp"
 #include "configurator/ModelInspector.hpp"
 
+#ifdef __linux__
+#include <sstream>
+#endif
+
 using namespace f1_pulse::config;
 using namespace f1_pulse::config::test;
 
@@ -91,6 +95,63 @@ TEST_SUITE("model")
         REQUIRE_FALSE(result.has_value());
         CHECK(result.error().code == ConfigCode::InvalidModel);
     }
+
+#ifdef __linux__
+    TEST_CASE("Linux opens a local model and rejects symlinked files and parents")
+    {
+        const TempDirectory fixture;
+        const auto directory = fixture.dir / "models";
+        REQUIRE(std::filesystem::create_directory(directory));
+        const auto model = directory / "valid.gguf";
+        write_gguf(model, MetadataFixture::Valid);
+        REQUIRE(inspect_model(model).has_value());
+
+        const auto file_link = fixture.dir / "model-link.gguf";
+        const auto parent_link = fixture.dir / "models-link";
+        std::filesystem::create_symlink(model, file_link);
+        std::filesystem::create_directory_symlink(directory, parent_link);
+        for (const auto& path : {file_link, parent_link / model.filename()})
+        {
+            CAPTURE(path.string());
+            const auto result = inspect_model(path);
+            REQUIRE_FALSE(result.has_value());
+            CHECK(result.error().code == ConfigCode::InvalidPath);
+        }
+    }
+
+    TEST_CASE("Linux model inspection accepts only supported filesystem types")
+    {
+        using detail::classify_linux_filesystem;
+        using detail::LinuxFilesystem;
+        const auto classify = [](std::string_view type)
+        {
+            std::istringstream mounts("42 1 8:1 / / rw - ext4 /dev/root rw\n"
+                                      "7 42 0:20 / /model\\040data rw shared:2 - " +
+                                      std::string(type) + " model-source rw\n");
+            return classify_linux_filesystem(mounts, "7");
+        };
+        for (const auto type : {"ext2", "ext3", "ext4", "xfs", "btrfs", "tmpfs"})
+        {
+            CAPTURE(type);
+            CHECK(classify(type) == LinuxFilesystem::Local);
+        }
+        for (const auto type : {"nfs", "nfs4", "smbfs", "cifs", "smb3", "9p"})
+        {
+            CAPTURE(type);
+            CHECK(classify(type) == LinuxFilesystem::Network);
+        }
+        CHECK(classify("fuse.unknown") == LinuxFilesystem::Unknown);
+        CHECK(classify("overlay") == LinuxFilesystem::Unknown);
+        CHECK(classify("") == LinuxFilesystem::Unknown);
+
+        std::istringstream no_matching_mount("70 1 8:1 / / rw - ext4 /dev/root rw\n");
+        CHECK(classify_linux_filesystem(no_matching_mount, "7") == LinuxFilesystem::Unknown);
+        std::istringstream unknown_id("7 1 8:1 / / rw - ext4 /dev/root rw\n");
+        CHECK(classify_linux_filesystem(unknown_id, "") == LinuxFilesystem::Unknown);
+        std::istringstream truncated_mount("7 1 8:1 / / rw - ext4");
+        CHECK(classify_linux_filesystem(truncated_mount, "7") == LinuxFilesystem::Unknown);
+    }
+#endif
 
 #ifdef _WIN32
     TEST_CASE("Windows model paths reject unsafe forms before any filesystem probe")

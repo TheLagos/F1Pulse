@@ -53,6 +53,8 @@ cmake --build --preset linux-gcc-cpu
 ctest --preset linux-gcc-cpu --no-tests=error -V
 ```
 
+Model fixtures use the system temporary directory. In WSL2, prefix the CTest command with `TMPDIR=/tmp` if your temporary directory is on a Windows drive. In a container with an overlay-backed `/tmp`, use a supported mount such as tmpfs at `/dev/shm`.
+
 ### GitHub Actions
 
 The [CPU CI workflow](.github/workflows/cpu-ci.yml) runs on all branch pushes and on `opened`, `synchronize`, `reopened`, and `edited` events for pull requests targeting `develop` or `main`. Pull request jobs build GitHub's test merge commit.
@@ -107,6 +109,8 @@ After the model loads, type your question and press Enter. Type `exit` to quit.
 ### Setup limits
 
 - The inspector reads the file's GGUF metadata and checks declared tensor ranges. Keep the selected file unchanged throughout setup and loading. The metadata preflight is limited to 64 MiB, 4,096 keys, 16,384 tensor descriptors, and 1,048,576 elements per metadata array.
+- Linux model inspection requires `openat2()` (Linux 5.6 or newer) and procfs. It rejects symlinks in the selected path and checks the opened file's kernel mount type. Regular files on ext-family, XFS, Btrfs, or tmpfs are supported. Network and unverified filesystem types are refused before reading GGUF data. Path resolution and attribute checks may still involve network I/O. WSL2 Windows-drive mounts such as `/mnt/d` are unsupported for model loading. Store models on the Linux distro filesystem and pass that path to the console.
+- Windows setup checks the drive mapping and parent directories by pathname and rejects reparse points on the final opened file. A concurrent local process with access to change a drive mapping or parent directory can redirect a later path lookup. This is an accepted v0.1 limitation. On both platforms, the engine reopens the model by pathname after inspection, so keep the path and file stable until loading finishes.
 - Budgets use available RAM and preserve OS headroom, including for full GPU offload. Linux also accounts for visible finite cgroup v2 limits. Windows RAM figures come from `GlobalMemoryStatusEx`. The same file-size estimate applies across supported contexts. Free memory can change before allocation, and successful inspection can still be followed by a load error.
 - Automatic context is the largest of 4096, 2048, and 1024 tokens within the model's training context. Manual requests can use any value from 1024 to 4096 within that limit. The requested value is preserved in `EngineConfig`. llama.cpp pads runtime context to a multiple of 256 tokens, so a request for 3000 can allocate 3072.
 - Setup allows up to eight threads and respects known effective logical CPU capacity. CPU and full GPU are the two offload choices. The existing chat loop requests up to 1024 generated tokens, so leave room for the prompt as well. A 1024-token context can report context overflow for a chat request.
