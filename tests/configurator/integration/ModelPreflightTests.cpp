@@ -101,6 +101,45 @@ TEST_SUITE("model")
         CHECK(result.error().code == ConfigCode::InvalidModel);
     }
 
+    TEST_CASE("bounded preflight rejects an empty metadata key before replay")
+    {
+        const TempDirectory temporary;
+        const auto path = temporary.dir / "key-length.gguf";
+        const std::unique_ptr<gguf_context, decltype(&gguf_free)> file(gguf_init_empty(), gguf_free);
+        REQUIRE(file);
+        gguf_set_val_str(file.get(), "general.architecture", "llama");
+        gguf_set_val_u32(file.get(), "llama.context_length", 8192);
+        gguf_set_val_u32(file.get(), OtherMetadataName, 1);
+        const auto utf8 = path.u8string();
+        const std::string filename(utf8.begin(), utf8.end());
+        REQUIRE(gguf_write_to_file(file.get(), filename.c_str(), true));
+        REQUIRE(inspect_model(path).has_value());
+
+        std::string bytes;
+        {
+            std::ifstream input(path, std::ios::binary);
+            bytes.assign(std::istreambuf_iterator<char>(input), std::istreambuf_iterator<char>());
+        }
+        const auto key = bytes.find(OtherMetadataName);
+        REQUIRE(key != std::string::npos);
+        REQUIRE(key >= sizeof(uint64_t));
+        // Replace the length and key, preserving the following scalar type and value.
+        bytes.replace(key - sizeof(uint64_t), sizeof(uint64_t) + std::string_view(OtherMetadataName).size(),
+                      sizeof(uint64_t), '\0');
+        const auto metadata_end = key + 2 * sizeof(uint32_t);
+        bytes.resize((metadata_end + GGUF_DEFAULT_ALIGNMENT - 1) / GGUF_DEFAULT_ALIGNMENT * GGUF_DEFAULT_ALIGNMENT,
+                     '\0');
+        {
+            std::ofstream output(path, std::ios::binary);
+            output.write(bytes.data(), static_cast<std::streamsize>(bytes.size()));
+            REQUIRE(output.good());
+        }
+        const auto result = inspect_model(path);
+        REQUIRE_FALSE(result.has_value());
+        CHECK(result.error().code == ConfigCode::InvalidModel);
+        CHECK(result.error().message.starts_with("Invalid or truncated GGUF metadata"));
+    }
+
     TEST_CASE("malformed metadata and tensor names cannot reach GGUF diagnostics with terminal controls")
     {
         const TempDirectory temporary;

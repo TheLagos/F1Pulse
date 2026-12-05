@@ -10,6 +10,7 @@
 
 #include <fstream>
 #include <sstream>
+#include <string_view>
 
 namespace cli = f1_pulse::cli;
 namespace fixture = f1_pulse::config::test;
@@ -152,6 +153,7 @@ TEST_CASE("reconfiguration uses fresh RAM and backend readings")
     {
         CAPTURE(recovers);
         int probes = 0;
+        std::optional<uint64_t> available;
         const auto read_resources = [&]
         {
             const bool first = ++probes == 1;
@@ -160,6 +162,7 @@ TEST_CASE("reconfiguration uses fresh RAM and backend readings")
             {
                 hardware.effective_available_ram = 3 * fixture::GiB;
             }
+            available = hardware.effective_available_ram;
             auto backends = first ? f.backend : f1_pulse::config::BackendInfo{};
             return cli::SetupResources{hardware, std::move(backends)};
         };
@@ -167,13 +170,80 @@ TEST_CASE("reconfiguration uses fresh RAM and backend readings")
         std::istringstream input(recovers ? "\nr\n\na\nq\n" : "\na\nr\n\nq\n");
         std::ostringstream output;
         std::ostringstream errors;
-        CHECK(cli::run_setup(engine, {}, model, true, read_resources, input, output, errors) ==
+        CHECK(cli::run_setup(
+                  engine, {}, model, true, read_resources, [&] { return available; }, input, output, errors) ==
               cli::StartupStatus::Failed);
         CHECK(probes == 2);
         CHECK(engine.calls == 1);
         CHECK(engine.received.gpu_layers == (recovers ? 0 : -1));
         CHECK(output.str().find("[A] Accept") != std::string::npos);
         CHECK(errors.str().find("Insufficient available RAM after reserve.") != std::string::npos);
+    }
+}
+
+TEST_CASE("wizard uses effective RAM sampled after model path input")
+{
+    const fixture::TempDirectory temp;
+    const auto valid = temp.dir / "valid.gguf";
+    const auto malformed = temp.dir / "malformed.gguf";
+    fixture::write_gguf(valid, fixture::MetadataFixture::Valid);
+    {
+        std::ofstream file(malformed, std::ios::binary);
+        file << "not a GGUF";
+        REQUIRE(file.good());
+    }
+
+    constexpr auto sufficient = 16 * fixture::GiB;
+    constexpr auto insufficient = 3 * fixture::GiB;
+    constexpr auto minimum_fit_only = insufficient + 2;
+    constexpr std::string_view insufficient_diagnostic = "Insufficient available RAM after reserve.";
+    struct Case
+    {
+        std::string_view name;
+        uint64_t initial;
+        std::optional<uint64_t> refreshed;
+        bool valid_model;
+        int init_calls;
+        std::string_view diagnostic;
+    };
+    const Case cases[]{
+        {"RAM drops", sufficient, insufficient, false, 0, insufficient_diagnostic},
+        {"RAM recovers", insufficient, sufficient, true, 1, "fixture init error"},
+        {"RAM unknown", sufficient, std::nullopt, false, 0, "Effective available RAM is unknown."},
+        {"RAM unchanged", sufficient, sufficient, true, 1, "fixture init error"},
+        {"minimum fits but model does not", sufficient, minimum_fit_only, true, 0, insufficient_diagnostic},
+    };
+    for (const auto& test : cases)
+    {
+        CAPTURE(test.name);
+        fixture::ConfigFixture f;
+        f.hardware.effective_available_ram = test.initial;
+        FakeEngine engine;
+        std::istringstream input(test.init_calls != 0 ? "\na\nq\n" : "\nq\n");
+        std::ostringstream output;
+        std::ostringstream errors;
+        int refreshes = 0;
+        const auto read_resources = [&]
+        {
+            CHECK(input.tellg() == std::streampos{0});
+            return cli::SetupResources{f.hardware, f.backend};
+        };
+        const auto read_ram = [&]
+        {
+            ++refreshes;
+            CHECK(input.tellg() == std::streampos{1});
+            return test.refreshed;
+        };
+        const auto& model = test.valid_model ? valid : malformed;
+        CHECK(cli::run_setup(engine, {}, model, true, read_resources, read_ram, input, output, errors) ==
+              cli::StartupStatus::Failed);
+        CHECK(refreshes == 1);
+        CHECK(engine.calls == test.init_calls);
+        CHECK(errors.str().find(test.diagnostic) != std::string::npos);
+        CHECK(errors.str().find("Invalid or truncated GGUF metadata") == std::string::npos);
+        CHECK((output.str().find("[A] Accept") != std::string::npos) == (test.init_calls != 0));
+        CHECK(output.str().find(test.initial == sufficient ? "Effective available RAM: 16.00 GiB"
+                                                           : "Effective available RAM: 3.00 GiB") != std::string::npos);
     }
 }
 

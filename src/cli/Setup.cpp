@@ -211,13 +211,14 @@ auto initialize_once(ai::IAIEngine& engine, const ai::EngineConfig& configuratio
 
 auto run_setup(ai::IAIEngine& engine, const std::optional<std::filesystem::path>& positional,
                const std::filesystem::path& default_path, bool interactive,
-               const std::function<SetupResources()>& read_resources, std::istream& input, std::ostream& output,
-               std::ostream& errors) -> StartupStatus
+               const std::function<SetupResources()>& read_resources,
+               const std::function<std::optional<uint64_t>()>& read_effective_ram, std::istream& input,
+               std::ostream& output, std::ostream& errors) -> StartupStatus
 {
     const bool wizard = interactive && !positional;
     for (;;)
     {
-        const auto [hardware, backends] = read_resources();
+        auto [hardware, backends] = read_resources();
         show_hardware(hardware, backends, output);
         const auto selection = select_model(positional, default_path, wizard, input, output);
         if (selection && !*selection)
@@ -227,6 +228,10 @@ auto run_setup(ai::IAIEngine& engine, const std::optional<std::filesystem::path>
         const auto model = selection.and_then(
             [&](const auto& path) -> config::Result<config::ModelInfo>
             {
+                if (wizard)
+                {
+                    hardware.effective_available_ram = read_effective_ram();
+                }
                 // Even the smallest nonempty model must fit before buffering its metadata.
                 if (const auto minimum = config::assess_host_ram(hardware.effective_available_ram, 1); !minimum)
                 {
@@ -317,7 +322,7 @@ auto run_setup(ai::IAIEngine& engine, const std::optional<std::filesystem::path>
     -> StartupStatus
 {
     return run_setup(
-        engine, positional, default_path, interactive, [&] { return SetupResources{hardware, backends}; }, input,
-        output, errors);
+        engine, positional, default_path, interactive, [&] { return SetupResources{hardware, backends}; },
+        [&] { return hardware.effective_available_ram; }, input, output, errors);
 }
 } // namespace f1_pulse::cli

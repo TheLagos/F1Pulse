@@ -27,8 +27,9 @@ auto initialize_once(ai::IAIEngine& engine, const ai::EngineConfig& configuratio
     -> std::expected<void, ai::EngineError>;
 auto run_setup(ai::IAIEngine& engine, const std::optional<std::filesystem::path>& positional,
                const std::filesystem::path& default_path, bool interactive,
-               const std::function<SetupResources()>& read_resources, std::istream& input, std::ostream& output,
-               std::ostream& errors) -> StartupStatus;
+               const std::function<SetupResources()>& read_resources,
+               const std::function<std::optional<uint64_t>()>& read_effective_ram, std::istream& input,
+               std::ostream& output, std::ostream& errors) -> StartupStatus;
 auto run_setup(ai::IAIEngine& engine, const std::optional<std::filesystem::path>& positional,
                const std::filesystem::path& default_path, bool interactive, const config::HardwareInfo& hardware,
                const config::BackendInfo& backends, std::istream& input, std::ostream& output, std::ostream& errors)

@@ -369,7 +369,7 @@ auto scan_metadata(MetadataPrefix& prefix) -> bool
     for (uint64_t i = 0; i < keys; ++i)
     {
         const auto key = prefix.string();
-        if (!key || !is_safe_diagnostic_name(*key))
+        if (!key || key->empty() || !is_safe_diagnostic_name(*key))
         {
             return false;
         }
