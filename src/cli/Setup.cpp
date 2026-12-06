@@ -228,10 +228,7 @@ auto run_setup(ai::IAIEngine& engine, const std::optional<std::filesystem::path>
         const auto model = selection.and_then(
             [&](const auto& path) -> config::Result<config::ModelInfo>
             {
-                if (wizard)
-                {
-                    hardware.effective_available_ram = read_effective_ram();
-                }
+                hardware.effective_available_ram = read_effective_ram();
                 // Even the smallest nonempty model must fit before buffering its metadata.
                 if (const auto minimum = config::assess_host_ram(hardware.effective_available_ram, 1); !minimum)
                 {

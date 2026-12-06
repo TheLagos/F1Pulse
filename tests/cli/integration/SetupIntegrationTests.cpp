@@ -312,14 +312,14 @@ TEST_CASE("positional startup validates refreshed effective RAM before init with
     {
         ++refreshes;
         CHECK(engine.calls == 0);
-        CHECK(output.str().find("Mode: ") != std::string::npos);
-        return refreshed;
+        CHECK((output.str().find("Mode: ") != std::string::npos) == (refreshes == 2));
+        return refreshes == 1 ? f.hardware.effective_available_ram : refreshed;
     };
 
     CHECK(cli::run_setup(
               engine, model, {}, true, [&] { return cli::SetupResources{f.hardware, f.backend}; }, read_ram, input,
               output, errors) == cli::StartupStatus::Failed);
-    CHECK(refreshes == 1);
+    CHECK(refreshes == 2);
     CHECK(engine.calls == 0);
     CHECK_FALSE(buffer.read);
     CHECK(output.str().find("GGUF path (") == std::string::npos);
@@ -329,6 +329,65 @@ TEST_CASE("positional startup validates refreshed effective RAM before init with
     const auto diagnostic =
         refreshed ? "Insufficient available RAM after reserve." : "Effective available RAM is unknown.";
     CHECK(errors.str().find(diagnostic) != std::string::npos);
+}
+
+TEST_CASE("unattended startup uses refreshed RAM before inspecting GGUF metadata")
+{
+    const fixture::TempDirectory temp;
+    const auto valid = temp.dir / "valid.gguf";
+    const auto malformed = temp.dir / "malformed.gguf";
+    fixture::write_gguf(valid, fixture::MetadataFixture::Valid);
+    {
+        std::ofstream file(malformed, std::ios::binary);
+        file << "not a GGUF";
+        REQUIRE(file.good());
+    }
+
+    constexpr auto sufficient = 16 * fixture::GiB;
+    constexpr auto insufficient = 3 * fixture::GiB;
+    struct Case
+    {
+        uint64_t initial;
+        std::optional<uint64_t> refreshed;
+        std::string_view diagnostic;
+        int init_calls;
+    };
+    const Case cases[]{
+        {sufficient, insufficient, "Insufficient available RAM after reserve.", 0},
+        {sufficient, std::nullopt, "Effective available RAM is unknown.", 0},
+        {insufficient, sufficient, "fixture init error", 1},
+    };
+    for (const bool positional : {true, false})
+    {
+        for (const auto& test : cases)
+        {
+            CAPTURE(positional);
+            CAPTURE(test.diagnostic);
+            fixture::ConfigFixture f;
+            f.hardware.effective_available_ram = test.initial;
+            FakeEngine engine;
+            NoReadBuffer buffer;
+            std::istream input(&buffer);
+            std::ostringstream output, errors;
+            int refreshes = 0;
+            const auto read_ram = [&]
+            {
+                ++refreshes;
+                return test.refreshed;
+            };
+            const auto& model = test.init_calls != 0 ? valid : malformed;
+            CHECK(cli::run_setup(
+                      engine, positional ? std::optional{model} : std::nullopt, model, positional,
+                      [&] { return cli::SetupResources{f.hardware, f.backend}; }, read_ram, input, output,
+                      errors) == cli::StartupStatus::Failed);
+            CHECK(refreshes == (test.init_calls != 0 ? 2 : 1));
+            CHECK(engine.calls == test.init_calls);
+            CHECK_FALSE(buffer.read);
+            CHECK(errors.str().find(test.diagnostic) != std::string::npos);
+            CHECK(errors.str().find("Invalid or truncated GGUF metadata") == std::string::npos);
+            CHECK((output.str().find("GGUF ") != std::string::npos) == (test.init_calls != 0));
+        }
+    }
 }
 
 #ifdef _WIN32
