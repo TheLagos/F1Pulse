@@ -42,7 +42,8 @@ class InferenceService
 
     /// @brief Owns the request data and queues up to 16 waiting requests in addition to the active request.
     /// Rejected requests receive no events. Accepted requests receive the engine's events in order, or a single
-    /// Cancelled if skipped during shutdown. Callbacks run synchronously on the worker without the service mutex.
+    /// Cancelled if skipped during shutdown. A backend exception before a terminal event yields a generic Failed.
+    /// Callbacks run synchronously on the worker without the service mutex.
     /// They may call submit() and cancel_current(), must not throw or block indefinitely, and must not call engine
     /// methods, call shutdown(), or destroy the service. submit() may be called concurrently with other submissions,
     /// cancellation, and shutdown.

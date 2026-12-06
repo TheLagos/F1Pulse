@@ -1,6 +1,8 @@
 #include "InferenceService.hpp"
 
+#include <exception>
 #include <utility>
+#include <variant>
 
 namespace f1_pulse::services
 {
@@ -106,9 +108,40 @@ void InferenceService::run()
             continue;
         }
 
-        m_engine->infer(request->prompt, request->callback, token, request->params);
-        const std::lock_guard lock(m_mutex);
-        m_active_stop_source.reset();
+        bool terminal_forwarded = false;
+        try
+        {
+            // The deleter clears the active state at scope exit without deleting the member.
+            const auto clear_active = [this](std::optional<std::stop_source>* active) noexcept
+            {
+                const std::lock_guard lock(m_mutex);
+                active->reset();
+            };
+            const std::unique_ptr<std::optional<std::stop_source>, decltype(clear_active)> active(&m_active_stop_source,
+                                                                                                  clear_active);
+
+            // A throwing user callback violates the callback contract and must not enter the backend catch handlers.
+            const ai::CallbackFunction forward = [&](const ai::GenerationEvent& event) noexcept
+            {
+                terminal_forwarded = terminal_forwarded || !std::holds_alternative<ai::TextChunk>(event);
+                request->callback(event);
+            };
+            m_engine->infer(request->prompt, forward, token, request->params);
+            continue;
+        }
+        catch (const std::exception&)
+        {
+            // Report a generic failure without the backend's exception details.
+        }
+        catch (...)
+        {
+            // Non-standard exceptions use the same failure event.
+        }
+
+        if (!terminal_forwarded)
+        {
+            request->callback(ai::Failed{{ai::EngineErrorCode::DecodeFailed, "Inference backend threw an exception"}});
+        }
     }
 }
 } // namespace f1_pulse::services

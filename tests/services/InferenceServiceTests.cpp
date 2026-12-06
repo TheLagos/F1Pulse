@@ -11,6 +11,7 @@
 #include <latch>
 #include <memory>
 #include <mutex>
+#include <stdexcept>
 #include <stop_token>
 #include <string>
 #include <string_view>
@@ -618,5 +619,112 @@ TEST_CASE("F01 callback target moves and destruction can reenter submission")
     CHECK(events[1].request == "active");
     CHECK(events[2].request == "probe");
     CHECK(std::holds_alternative<ai::Cancelled>(events[2].event));
+}
+
+TEST_CASE("F02 backend exceptions preserve terminal events and leave later work runnable")
+{
+    bool emit_chunk = false;
+    bool emit_done = false;
+    bool throw_nonstandard = false;
+    SUBCASE("throw before emitting any event")
+    {
+    }
+    SUBCASE("throw after streaming a chunk")
+    {
+        emit_chunk = true;
+    }
+    SUBCASE("throw after emitting Done")
+    {
+        emit_done = true;
+    }
+    SUBCASE("throw a non-standard exception")
+    {
+        throw_nonstandard = true;
+    }
+
+    Gate failing;
+    std::vector<Call> calls;
+    EventLog log;
+    bool active_during_failure = false;
+    bool active_on_release = true;
+    InferenceService service(std::make_unique<FakeEngine>(
+        calls,
+        [&](std::string_view prompt, const ai::CallbackFunction& callback, std::stop_token stop)
+        {
+            if (prompt == "next")
+            {
+                complete(callback, stop);
+                return;
+            }
+            failing.block(stop);
+            if (emit_chunk)
+            {
+                callback(ai::TextChunk{"partial"});
+            }
+            if (emit_done)
+            {
+                callback(ai::Done{});
+            }
+            if (throw_nonstandard)
+            {
+                throw 42;
+            }
+            throw std::runtime_error("private backend detail");
+        }));
+    // The last callback owner is released after the failed request and before the next becomes active.
+    auto failing_log =
+        std::shared_ptr<EventLog>(&log, [&](EventLog*) { active_on_release = service.cancel_current(); });
+    REQUIRE(service.submit("throws", {},
+                           [&, failing_log = std::move(failing_log)](const ai::GenerationEvent& event)
+                           {
+                               if (std::holds_alternative<ai::Failed>(event))
+                               {
+                                   active_during_failure = service.cancel_current();
+                               }
+                               failing_log->record("throws", event);
+                           }) == SubmitStatus::Accepted);
+    failing.wait_until_entered();
+    REQUIRE(service.submit("next", {}, log.callback("next")) == SubmitStatus::Accepted);
+    failing.open();
+    log.wait_for_terminal("next");
+    service.shutdown();
+
+    CHECK_FALSE(active_during_failure);
+    CHECK_FALSE(active_on_release);
+    REQUIRE(calls.size() == 2);
+    CHECK(calls[0].prompt == "throws");
+    CHECK(calls[1].prompt == "next");
+    CHECK_FALSE(calls[1].initially_stopped);
+    const auto worker = calls.front().thread;
+    CHECK(worker != std::this_thread::get_id());
+    CHECK(calls[1].thread == worker);
+
+    const auto& events = log.events();
+    REQUIRE(events.size() == (emit_chunk ? 3U : 2U));
+    for (const auto& event : events)
+    {
+        CHECK(event.thread == worker);
+    }
+    if (emit_chunk)
+    {
+        CHECK(events.front().request == "throws");
+        REQUIRE(std::holds_alternative<ai::TextChunk>(events.front().event));
+        CHECK(std::get<ai::TextChunk>(events.front().event).text == "partial");
+    }
+    const auto& terminal = events[events.size() - 2];
+    CHECK(terminal.request == "throws");
+    if (emit_done)
+    {
+        CHECK(std::holds_alternative<ai::Done>(terminal.event));
+    }
+    else
+    {
+        REQUIRE(std::holds_alternative<ai::Failed>(terminal.event));
+        const auto& error = std::get<ai::Failed>(terminal.event).error;
+        CHECK(error.code == ai::EngineErrorCode::DecodeFailed);
+        CHECK(error.message.find("private backend detail") == std::string::npos);
+    }
+    CHECK(events.back().request == "next");
+    CHECK(std::holds_alternative<ai::Done>(events.back().event));
 }
 } // namespace
