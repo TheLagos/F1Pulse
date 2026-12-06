@@ -6,8 +6,81 @@
 #include <array>
 #include <sstream>
 
+#ifdef __linux__
+#include "GgufFixture.hpp"
+#include "configurator/HardwareInspectorDetail.hpp"
+
+#include <dirent.h>
+#endif
+
 using namespace f1_pulse::config;
 using namespace f1_pulse::config::test;
+
+#ifdef __linux__
+namespace
+{
+namespace fs = std::filesystem;
+
+auto mount_id(const fs::path& path) -> uint64_t
+{
+    const auto close_directory = [](DIR* directory) { closedir(directory); };
+    const std::unique_ptr<DIR, decltype(close_directory)> directory(opendir(path.c_str()));
+    REQUIRE(directory);
+    std::ifstream fdinfo("/proc/self/fdinfo/" + std::to_string(dirfd(directory.get())));
+    for (std::string line; std::getline(fdinfo, line);)
+    {
+        if (line.starts_with("mnt_id:"))
+        {
+            return std::stoull(line.substr(7));
+        }
+    }
+    FAIL("Missing mount ID for fixture directory");
+    return 0;
+}
+
+auto cgroup_probe(const fs::path& mount, const fs::path& member, uint64_t id) -> HardwareInfo
+{
+    // Encode the mount point the same way procfs encodes paths with whitespace or backslashes.
+    std::string mount_field;
+    for (const char c : mount.native())
+    {
+        switch (c)
+        {
+        case ' ':
+            mount_field += "\\040";
+            break;
+        case '\t':
+            mount_field += "\\011";
+            break;
+        case '\n':
+            mount_field += "\\012";
+            break;
+        case '\\':
+            mount_field += "\\134";
+            break;
+        default:
+            mount_field += c;
+            break;
+        }
+    }
+    std::istringstream mounts(std::to_string(id) + " 1 0:20 / " + mount_field + " rw - cgroup2 cgroup rw\n");
+    ConfigFixture fixture;
+    const auto fds = [] { return std::distance(fs::directory_iterator("/proc/self/fd"), fs::directory_iterator{}); };
+    const auto before = fds();
+    detail::apply_cgroup(fixture.hardware, mounts, member);
+    CHECK(fds() == before);
+    return fixture.hardware;
+}
+
+void write_control(const fs::path& path, std::string_view value)
+{
+    std::ofstream stream(path);
+    stream << value << '\n';
+    stream.close();
+    REQUIRE(stream.good());
+}
+} // namespace
+#endif
 
 TEST_SUITE("hardware")
 {
@@ -73,6 +146,69 @@ TEST_SUITE("hardware")
         REQUIRE(match.has_value());
         CHECK(match->root == "/valid mount");
         CHECK(match->directory == "/valid mount/child");
+    }
+
+    TEST_CASE("cgroup walk rejects an opened mount that disagrees with mountinfo")
+    {
+        const TempDirectory temp;
+        const auto id = mount_id(temp.dir);
+        write_control(temp.dir / "memory.max", "max");
+        write_control(temp.dir / "cpu.max", "100000 100000");
+
+        const auto hardware = cgroup_probe(temp.dir, "/", id + 1);
+        CHECK_FALSE(hardware.effective_available_ram.has_value());
+        CHECK(hardware.effective_logical_cores == 12);
+    }
+
+    TEST_CASE("cgroup walk rejects mount crossings at the member and its ancestors")
+    {
+        const auto root_id = mount_id("/");
+        REQUIRE(mount_id("/proc") != root_id);
+        for (const auto member : {"/proc", "/proc/sys"})
+        {
+            CAPTURE(member);
+            const auto hardware = cgroup_probe("/", member, root_id);
+            CHECK_FALSE(hardware.effective_available_ram.has_value());
+        }
+    }
+
+    TEST_CASE("cgroup walk reads controls on the verified path and permits an absent root limit")
+    {
+        const TempDirectory temp;
+        const auto id = mount_id(temp.dir);
+        CHECK(cgroup_probe(temp.dir, "/", id).effective_available_ram == 16 * GiB);
+        const auto group = temp.dir / "group";
+        REQUIRE(fs::create_directories(group / "leaf"));
+        write_control(group / "memory.max", std::to_string(8 * GiB));
+        write_control(group / "memory.current", std::to_string(6 * GiB));
+        write_control(group / "cpu.max", "300000 100000");
+        write_control(group / "leaf" / "memory.max", "max");
+
+        const auto hardware = cgroup_probe(temp.dir, "/group/leaf", id);
+        CHECK(hardware.effective_available_ram == 2 * GiB);
+        CHECK(hardware.process_memory_limit == 8 * GiB);
+        CHECK(hardware.process_memory_usage == 6 * GiB);
+        CHECK(hardware.effective_logical_cores == 3);
+    }
+
+    TEST_CASE("cgroup walk refuses linked directories and memory controls")
+    {
+        const TempDirectory temp;
+        const auto id = mount_id(temp.dir);
+        const auto group = temp.dir / "group";
+        REQUIRE(fs::create_directory(group));
+        fs::create_directory_symlink(group, temp.dir / "alias");
+        write_control(group / "memory.max", std::to_string(8 * GiB));
+        write_control(group / "usage", std::to_string(6 * GiB));
+        fs::create_symlink("usage", group / "memory.current");
+
+        CHECK_FALSE(cgroup_probe(temp.dir, "/group", id).effective_available_ram.has_value());
+        REQUIRE(fs::remove(group / "memory.current"));
+        write_control(group / "memory.current", std::to_string(6 * GiB));
+        CHECK_FALSE(cgroup_probe(temp.dir, "/alias", id).effective_available_ram.has_value());
+        REQUIRE(fs::remove(group / "memory.max"));
+        fs::create_symlink("missing", group / "memory.max");
+        CHECK_FALSE(cgroup_probe(temp.dir, "/group", id).effective_available_ram.has_value());
     }
 #endif
 }

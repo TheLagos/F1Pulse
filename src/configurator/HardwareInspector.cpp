@@ -1,4 +1,4 @@
-#include "HardwareInspector.hpp"
+#include "HardwareInspectorDetail.hpp"
 
 #include <algorithm>
 #include <charconv>
@@ -12,10 +12,19 @@
 #include <bit>
 #include <cstddef>
 #elif defined(__linux__)
+#include <fcntl.h>
 #include <sched.h>
+#include <array>
+#include <cerrno>
 #include <fstream>
 #include <set>
 #include <sstream>
+#include <linux/magic.h>
+#include <linux/openat2.h>
+#include <sys/stat.h>
+#include <sys/statfs.h>
+#include <sys/syscall.h>
+#include <unistd.h>
 #endif
 
 namespace f1_pulse::config
@@ -140,16 +149,21 @@ auto is_absolute_without_parent(const fs::path& path) -> bool
 {
     return path.is_absolute() && std::ranges::find(path, fs::path("..")) == path.end();
 }
-} // namespace
 
-auto resolve_cgroup(std::istream& mounts, const fs::path& member) -> std::optional<CgroupMount>
+struct CgroupMountInfo
+{
+    CgroupMount paths;
+    uint64_t id;
+};
+
+auto resolve_cgroup_mount(std::istream& mounts, const fs::path& member) -> std::optional<CgroupMountInfo>
 {
     if (!is_absolute_without_parent(member))
     {
         return {};
     }
     std::string line;
-    std::optional<CgroupMount> best;
+    std::optional<CgroupMountInfo> best;
     std::size_t best_root_length = std::numeric_limits<std::size_t>::max();
     while (std::getline(mounts, line))
     {
@@ -159,8 +173,8 @@ auto resolve_cgroup(std::istream& mounts, const fs::path& member) -> std::option
             continue;
         }
         std::istringstream fields(line.substr(0, separator));
-        std::string ignored, root_field, mount_field;
-        if (!(fields >> ignored >> ignored >> ignored >> root_field >> mount_field))
+        std::string id_field, ignored, root_field, mount_field;
+        if (!(fields >> id_field >> ignored >> ignored >> root_field >> mount_field))
         {
             continue;
         }
@@ -176,11 +190,214 @@ auto resolve_cgroup(std::istream& mounts, const fs::path& member) -> std::option
         const auto relative = member.lexically_relative(root);
         if (!relative.empty() && *relative.begin() != ".." && root.native().size() < best_root_length)
         {
-            best = CgroupMount{mount, relative == "." ? mount : (mount / relative).lexically_normal()};
+            const auto id = unsigned_value(id_field);
+            if (!id || *id == 0)
+            {
+                return {};
+            }
+            best = CgroupMountInfo{{mount, relative == "." ? mount : (mount / relative).lexically_normal()}, *id};
             best_root_length = root.native().size();
         }
     }
-    return best;
+    return mounts.eof() && !mounts.bad() ? best : std::nullopt;
+}
+
+class FileDescriptor
+{
+  public:
+    explicit FileDescriptor(int fd) : fd_(fd)
+    {
+    }
+
+    ~FileDescriptor()
+    {
+        reset(-1);
+    }
+
+    FileDescriptor(const FileDescriptor&) = delete;
+    auto operator=(const FileDescriptor&) -> FileDescriptor& = delete;
+
+    auto get() const -> int
+    {
+        return fd_;
+    }
+
+    void reset(int fd)
+    {
+        if (fd_ != -1)
+        {
+            close(fd_);
+        }
+        fd_ = fd;
+    }
+
+  private:
+    int fd_;
+};
+
+auto read_relative_file(int directory, const char* name) -> std::expected<std::string, int>
+{
+    // Keep controls on the verified mount, including when an individual file is overmounted.
+    const struct open_how how{
+        .flags = O_RDONLY | O_CLOEXEC | O_NONBLOCK, .mode = 0, .resolve = RESOLVE_NO_SYMLINKS | RESOLVE_NO_XDEV};
+    const FileDescriptor file(static_cast<int>(syscall(SYS_openat2, directory, name, &how, sizeof(how))));
+    if (file.get() == -1)
+    {
+        return std::unexpected(errno);
+    }
+    struct stat status{};
+    if (fstat(file.get(), &status) != 0 || !S_ISREG(status.st_mode))
+    {
+        return std::unexpected(EIO);
+    }
+
+    // The scalar controls and directory fdinfo records are short text files.
+    std::array<char, 256> buffer;
+    std::size_t size = 0;
+    while (size < buffer.size())
+    {
+        const auto count = read(file.get(), buffer.data() + size, buffer.size() - size);
+        if (count == 0)
+        {
+            return std::string(buffer.data(), size);
+        }
+        if (count > 0)
+        {
+            size += static_cast<std::size_t>(count);
+        }
+        else if (errno != EINTR)
+        {
+            return std::unexpected(errno);
+        }
+    }
+    return std::unexpected(EOVERFLOW);
+}
+
+auto descriptor_mount_id(int fdinfo, int directory) -> std::optional<uint64_t>
+{
+    const auto text = read_relative_file(fdinfo, std::to_string(directory).c_str());
+    if (!text)
+    {
+        return {};
+    }
+    std::istringstream fields(*text);
+    for (std::string line; std::getline(fields, line);)
+    {
+        constexpr std::string_view key = "mnt_id:";
+        if (line.starts_with(key))
+        {
+            return unsigned_value(std::string_view(line).substr(key.size()));
+        }
+    }
+    return {};
+}
+
+void apply_memory_controls(int directory, HardwareInfo& hardware, std::optional<uint64_t>& tightest)
+{
+    const auto limit = read_relative_file(directory, "memory.max");
+    if (!limit)
+    {
+        // The memory controller may be absent, including at the hierarchy root.
+        if (limit.error() != ENOENT)
+        {
+            hardware.effective_available_ram.reset();
+        }
+        return;
+    }
+    if (trim(*limit) == "max")
+    {
+        return;
+    }
+    const auto usage = read_relative_file(directory, "memory.current");
+    const CgroupMemoryReading reading{*limit, usage ? std::optional<std::string_view>{*usage} : std::nullopt};
+    const auto remaining = cgroup_headroom(reading);
+    if (!remaining)
+    {
+        hardware.effective_available_ram.reset();
+    }
+    else if (*remaining && (!tightest || **remaining <= *tightest))
+    {
+        tightest = **remaining;
+        hardware.process_memory_limit = unsigned_value(*limit);
+        hardware.process_memory_usage = unsigned_value(*usage);
+    }
+}
+
+void apply_cpu_control(int directory, HardwareInfo& hardware)
+{
+    if (!hardware.effective_logical_cores)
+    {
+        return;
+    }
+    if (const auto cpu = read_relative_file(directory, "cpu.max"))
+    {
+        std::istringstream fields(*cpu);
+        std::string quota_text, period_text;
+        fields >> quota_text >> period_text;
+        const auto quota = unsigned_value(quota_text);
+        const auto period = unsigned_value(period_text);
+        if (quota && period && *period != 0)
+        {
+            const auto cores = std::max<uint64_t>(1, *quota / *period);
+            hardware.effective_logical_cores =
+                static_cast<uint32_t>(std::min<uint64_t>(*hardware.effective_logical_cores, cores));
+        }
+    }
+}
+} // namespace
+
+auto resolve_cgroup(std::istream& mounts, const fs::path& member) -> std::optional<CgroupMount>
+{
+    return resolve_cgroup_mount(mounts, member).transform([](CgroupMountInfo mount) { return std::move(mount.paths); });
+}
+
+void detail::apply_cgroup(HardwareInfo& hardware, std::istream& mounts, const fs::path& member)
+{
+    const auto mount = resolve_cgroup_mount(mounts, member);
+    if (!mount)
+    {
+        hardware.effective_available_ram.reset();
+        return;
+    }
+    constexpr int directory_flags = O_PATH | O_CLOEXEC | O_DIRECTORY;
+    const FileDescriptor fdinfo(open("/proc/self/fdinfo", directory_flags));
+    struct statfs proc_info{};
+    if (fdinfo.get() == -1 || fstatfs(fdinfo.get(), &proc_info) != 0 || proc_info.f_type != PROC_SUPER_MAGIC)
+    {
+        hardware.effective_available_ram.reset();
+        return;
+    }
+    const struct open_how how{.flags = directory_flags, .mode = 0, .resolve = RESOLVE_NO_SYMLINKS};
+    FileDescriptor directory(
+        static_cast<int>(syscall(SYS_openat2, AT_FDCWD, mount->paths.root.c_str(), &how, sizeof(how))));
+
+    // Anchor the walk at the selected mount and check every directory before using its controls.
+    const auto relative = mount->paths.directory.lexically_relative(mount->paths.root);
+    auto component = relative.begin();
+    auto verified = hardware;
+    std::optional<uint64_t> tightest;
+    for (;;)
+    {
+        if (directory.get() == -1 || descriptor_mount_id(fdinfo.get(), directory.get()) != mount->id)
+        {
+            hardware.effective_available_ram.reset();
+            return;
+        }
+        apply_memory_controls(directory.get(), verified, tightest);
+        apply_cpu_control(directory.get(), verified);
+
+        if (component == relative.end() || component->empty() || *component == ".")
+        {
+            break;
+        }
+        directory.reset(openat(directory.get(), component->c_str(), directory_flags | O_NOFOLLOW));
+        ++component;
+    }
+    if (verified.effective_available_ram && tightest)
+    {
+        verified.effective_available_ram = std::min(*verified.effective_available_ram, *tightest);
+    }
+    hardware = std::move(verified);
 }
 
 namespace
@@ -193,77 +410,18 @@ void apply_cgroup(HardwareInfo& hardware)
         hardware.effective_available_ram.reset();
         return;
     }
-    std::string line;
-    while (std::getline(memberships, line) && !line.starts_with("0::"))
+    for (std::string line; std::getline(memberships, line);)
     {
+        if (line.starts_with("0::"))
+        {
+            std::ifstream mounts("/proc/self/mountinfo");
+            detail::apply_cgroup(hardware, mounts, fs::path(line.substr(3)));
+            return;
+        }
     }
-    if (!line.starts_with("0::"))
-    {
-        return; // No unified hierarchy. Only cgroup v2 is supported.
-    }
-    std::ifstream mounts("/proc/self/mountinfo");
-    const auto mount = resolve_cgroup(mounts, fs::path(line.substr(3)));
-    std::error_code error;
-    if (!mount || !fs::is_directory(mount->directory, error))
+    if (memberships.bad())
     {
         hardware.effective_available_ram.reset();
-        return;
-    }
-
-    std::optional<uint64_t> tightest;
-    for (auto directory = mount->directory;; directory = directory.parent_path())
-    {
-        const auto limit_path = directory / "memory.max";
-        if (const auto limit = read_line(limit_path))
-        {
-            const auto usage = trim(*limit) == "max" ? std::nullopt : read_line(directory / "memory.current");
-            const CgroupMemoryReading reading{*limit, usage ? std::optional<std::string_view>{*usage} : std::nullopt};
-            const auto remaining = cgroup_headroom(reading);
-            if (!remaining)
-            {
-                hardware.effective_available_ram.reset();
-            }
-            else if (*remaining && (!tightest || **remaining < *tightest))
-            {
-                tightest = **remaining;
-                hardware.process_memory_limit = unsigned_value(*limit);
-                hardware.process_memory_usage = usage.and_then(unsigned_value);
-            }
-        }
-        else
-        {
-            const auto status = fs::status(limit_path, error);
-            if (status.type() != fs::file_type::not_found || (error && error != std::errc::no_such_file_or_directory))
-            {
-                hardware.effective_available_ram.reset();
-            }
-        }
-
-        if (hardware.effective_logical_cores)
-        {
-            if (const auto cpu = read_line(directory / "cpu.max"))
-            {
-                std::istringstream fields(*cpu);
-                std::string quota_text, period_text;
-                fields >> quota_text >> period_text;
-                const auto quota = unsigned_value(quota_text);
-                const auto period = unsigned_value(period_text);
-                if (quota && period && *period != 0)
-                {
-                    const auto cores = std::max<uint64_t>(1, *quota / *period);
-                    hardware.effective_logical_cores =
-                        static_cast<uint32_t>(std::min<uint64_t>(*hardware.effective_logical_cores, cores));
-                }
-            }
-        }
-        if (directory == mount->root)
-        {
-            break;
-        }
-    }
-    if (hardware.effective_available_ram && tightest)
-    {
-        hardware.effective_available_ram = std::min(*hardware.effective_available_ram, *tightest);
     }
 }
 
