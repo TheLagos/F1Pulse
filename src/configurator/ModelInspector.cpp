@@ -389,6 +389,7 @@ auto open_local_file(const std::filesystem::path& path) -> Result<LocalFile>
 // Replaying the same bytes prevents a second read from replacing an inspected type or dimension.
 constexpr uint64_t MaxMetadataBytes = uint64_t{64} << 20;
 constexpr uint64_t MaxKeys = 4096;
+constexpr uint64_t MaxKeyBytes = 4096;
 constexpr uint64_t MaxTensors = 16384;
 constexpr uint64_t MaxArrayItems = uint64_t{1} << 20;
 
@@ -434,10 +435,10 @@ struct MetadataPrefix
         return true;
     }
 
-    auto string() -> std::optional<std::string_view>
+    auto string(uint64_t max_length = MaxMetadataBytes) -> std::optional<std::string_view>
     {
         uint64_t length{};
-        return read(length) ? take(length) : std::nullopt;
+        return read(length) && length <= max_length ? take(length) : std::nullopt;
     }
 };
 
@@ -508,7 +509,56 @@ auto is_safe_diagnostic_name(std::string_view name) -> bool
     return true;
 }
 
-auto scan_metadata(MetadataPrefix& prefix) -> bool
+auto read_tensor_extent(MetadataPrefix& prefix) -> std::optional<uint64_t>
+{
+    const auto name = prefix.string(GGML_MAX_NAME - 1);
+    uint32_t rank{};
+    if (!name || !is_safe_diagnostic_name(*name) || !prefix.read(rank) || rank > GGML_MAX_DIMS)
+    {
+        return std::nullopt;
+    }
+
+    constexpr uint64_t max_elements = std::numeric_limits<int64_t>::max() - 1;
+    uint64_t row = 1;
+    uint64_t elements = 1;
+    for (uint32_t axis = 0; axis < rank; ++axis)
+    {
+        uint64_t dimension{};
+        if (!prefix.read(dimension) || dimension == 0 || dimension > max_elements / elements)
+        {
+            return std::nullopt;
+        }
+        if (axis == 0)
+        {
+            row = dimension;
+        }
+        elements *= dimension;
+    }
+
+    uint32_t raw_type{};
+    if (!prefix.read(raw_type) || raw_type >= GGML_TYPE_COUNT)
+    {
+        return std::nullopt;
+    }
+    const auto type = static_cast<ggml_type>(raw_type);
+    const auto block_size = ggml_blck_size(type);
+    const auto block_bytes = ggml_type_size(type);
+    if (block_size <= 0 || block_bytes == 0)
+    {
+        return std::nullopt;
+    }
+    const auto block = static_cast<uint64_t>(block_size);
+    const auto blocks = elements / block;
+    const auto max_blocks = std::numeric_limits<std::size_t>::max() / block_bytes;
+    // The pinned ggml_nbytes and ggml_row_size multiply the row width before dividing by block size.
+    if (row % block != 0 || blocks > max_blocks || row > max_blocks)
+    {
+        return std::nullopt;
+    }
+    return blocks * block_bytes;
+}
+
+auto scan_metadata(MetadataPrefix& prefix, uint64_t file_size) -> bool
 {
     const bool magic = prefix.take(4) == GGUF_MAGIC;
     uint32_t version{};
@@ -518,19 +568,28 @@ auto scan_metadata(MetadataPrefix& prefix) -> bool
     {
         return false;
     }
+    uint32_t alignment = GGUF_DEFAULT_ALIGNMENT;
     for (uint64_t i = 0; i < keys; ++i)
     {
-        const auto key = prefix.string();
+        const auto key = prefix.string(MaxKeyBytes);
         if (!key || key->empty() || !is_safe_diagnostic_name(*key))
         {
             return false;
         }
-        const bool alignment = *key == GGUF_KEY_GENERAL_ALIGNMENT;
+        const bool is_alignment = *key == GGUF_KEY_GENERAL_ALIGNMENT;
         uint32_t type{};
         uint64_t count = 1;
-        if (!prefix.read(type) || (alignment && type != GGUF_TYPE_UINT32))
+        if (!prefix.read(type))
         {
             return false;
+        }
+        if (is_alignment)
+        {
+            if (type != GGUF_TYPE_UINT32 || !prefix.read(alignment) || !std::has_single_bit(alignment))
+            {
+                return false;
+            }
+            continue;
         }
         if (type == GGUF_TYPE_ARRAY && (!prefix.read(type) || !prefix.read(count) || count > MaxArrayItems))
         {
@@ -542,28 +601,33 @@ auto scan_metadata(MetadataPrefix& prefix) -> bool
         }
     }
 
+    constexpr auto max_size = std::numeric_limits<std::size_t>::max();
+    const uint64_t mask = alignment - 1;
+    uint64_t next_offset = 0;
+    uint64_t payload_end = 0;
     for (uint64_t i = 0; i < tensors; ++i)
     {
-        const auto name = prefix.string();
-        uint32_t rank{};
-        if (!name || !is_safe_diagnostic_name(*name) || !prefix.read(rank) || rank > GGML_MAX_DIMS)
+        const auto extent = read_tensor_extent(prefix);
+        uint64_t offset{};
+        // GGML_PAD evaluates extent + alignment before subtracting one.
+        if (!extent || !prefix.read(offset) || offset != next_offset || *extent > max_size - alignment)
         {
             return false;
         }
-        for (uint32_t axis = 0; axis < rank; ++axis)
-        {
-            int64_t dimension{};
-            if (!prefix.read(dimension) || dimension <= 0)
-            {
-                return false;
-            }
-        }
-        if (!prefix.take(sizeof(uint32_t) + sizeof(uint64_t))) // Tensor type and relative data offset.
+        const auto padded = (*extent + mask) & ~mask;
+        if (padded > max_size - offset)
         {
             return false;
         }
+        payload_end = offset + *extent;
+        next_offset = offset + padded;
     }
-    return true;
+    if (tensors == 0)
+    {
+        return true;
+    }
+    const auto data_offset = (prefix.bytes.size() + mask) & ~mask;
+    return data_offset <= prefix.limit && payload_end <= file_size - data_offset;
 }
 
 auto read_prefix(void* user_data, void* output, uint64_t offset, std::size_t count) -> std::size_t
@@ -578,25 +642,6 @@ auto read_prefix(void* user_data, void* output, uint64_t offset, std::size_t cou
         std::memcpy(output, bytes.data() + static_cast<std::size_t>(offset), count);
     }
     return count;
-}
-
-auto has_complete_payload(const gguf_context* model, uint64_t file_size) -> bool
-{
-    const auto data_offset = gguf_get_data_offset(model);
-    if (data_offset > file_size)
-    {
-        return false;
-    }
-    const auto available = file_size - data_offset;
-    for (int64_t i = 0; i < gguf_get_n_tensors(model); ++i)
-    {
-        const auto offset = gguf_get_tensor_offset(model, i);
-        if (offset > available || gguf_get_tensor_size(model, i) > available - offset)
-        {
-            return false;
-        }
-    }
-    return true;
 }
 
 auto metadata_u32(const gguf_context* metadata, const char* key) -> Result<std::optional<uint32_t>>
@@ -668,7 +713,7 @@ auto inspect_model(const std::filesystem::path& path) -> Result<ModelInfo>
     try
     {
         MetadataPrefix prefix{local->stream.get(), std::min(local->size, MaxMetadataBytes), {}};
-        if (!scan_metadata(prefix))
+        if (!scan_metadata(prefix, local->size))
         {
             return std::unexpected(ConfigError{ConfigCode::InvalidModel,
                                                "Invalid or truncated GGUF metadata, or inspection bounds exceeded."});
@@ -676,7 +721,7 @@ auto inspect_model(const std::filesystem::path& path) -> Result<ModelInfo>
         const std::unique_ptr<gguf_context, decltype(&gguf_free)> metadata(
             gguf_init_from_callback(read_prefix, &prefix, 0, prefix.limit, {.no_alloc = true, .ctx = nullptr}),
             gguf_free);
-        if (!metadata || !has_complete_payload(metadata.get(), local->size))
+        if (!metadata)
         {
             return std::unexpected(
                 ConfigError{ConfigCode::InvalidModel, "Invalid GGUF layout or truncated tensor data."});

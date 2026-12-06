@@ -12,8 +12,10 @@ constexpr std::string_view TensorName = "preflight.tensor";
 constexpr std::string_view MetadataName = "fixture.tokens";
 constexpr char OtherMetadataName[] = "fixture.marker";
 constexpr std::string_view TestControl = "\x1b[0m";
+constexpr std::string_view LongKeyMarker = "fixture.long_key.";
 
-void write_tensor_model(const std::filesystem::path& path, const char* extra_key = nullptr)
+void write_tensor_model(const std::filesystem::path& path, const char* extra_key = nullptr,
+                        ggml_type type = GGML_TYPE_F32)
 {
     const std::unique_ptr<gguf_context, decltype(&gguf_free)> file(gguf_init_empty(), gguf_free);
     REQUIRE(file);
@@ -29,7 +31,8 @@ void write_tensor_model(const std::filesystem::path& path, const char* extra_key
 
     const std::unique_ptr<ggml_context, decltype(&ggml_free)> tensors(ggml_init({4096, nullptr, false}), ggml_free);
     REQUIRE(tensors);
-    auto* tensor = ggml_new_tensor_3d(tensors.get(), GGML_TYPE_F32, 8, 2, 3);
+    const auto width = type == GGML_TYPE_F32 ? 8 : ggml_blck_size(type);
+    auto* tensor = ggml_new_tensor_3d(tensors.get(), type, width, 2, 3);
     ggml_set_name(tensor, TensorName.data());
     std::memset(tensor->data, 0, ggml_nbytes(tensor));
     gguf_add_tensor(file.get(), tensor);
@@ -49,6 +52,8 @@ class GgmlLogCapture
             {
                 auto& capture = *static_cast<GgmlLogCapture*>(data);
                 capture.saw_control |= std::string_view(text).find(TestControl) != std::string_view::npos;
+                capture.saw_long_key |= std::string_view(text).find(LongKeyMarker) != std::string_view::npos;
+                capture.logged = true;
             },
             this);
     }
@@ -61,6 +66,8 @@ class GgmlLogCapture
     auto operator=(const GgmlLogCapture&) -> GgmlLogCapture& = delete;
 
     bool saw_control{};
+    bool saw_long_key{};
+    bool logged{};
 
   private:
     ggml_log_callback previous_callback{};
@@ -79,6 +86,74 @@ TEST_SUITE("model")
         REQUIRE(result.has_value());
         CHECK(result->training_context == 8192);
         CHECK(result->file_bytes == std::filesystem::file_size(path));
+    }
+
+    TEST_CASE("bounded preflight rejects an unrepresentable quantized row before replay")
+    {
+        const TempDirectory temporary;
+        const auto path = temporary.dir / "quantized.gguf";
+        write_tensor_model(path, nullptr, GGML_TYPE_Q4_K);
+        REQUIRE(inspect_model(path).has_value());
+
+        {
+            std::fstream file(path, std::ios::binary | std::ios::in | std::ios::out);
+            const std::string bytes{std::istreambuf_iterator<char>(file), std::istreambuf_iterator<char>()};
+            const auto name = bytes.find(TensorName);
+            REQUIRE(name != std::string::npos);
+            const auto shape = name + TensorName.size() + sizeof(uint32_t);
+            // Keep the element count and block-based extent representable on 64-bit builds.
+            constexpr int64_t dimensions[]{int64_t{1} << 60, 1, 1};
+            file.seekp(static_cast<std::streamoff>(shape));
+            file.write(reinterpret_cast<const char*>(dimensions), sizeof(dimensions));
+            REQUIRE(file.good());
+        }
+        GgmlLogCapture capture;
+        const auto result = inspect_model(path);
+        CHECK_FALSE(capture.logged);
+        REQUIRE_FALSE(result.has_value());
+        CHECK(result.error().code == ConfigCode::InvalidModel);
+    }
+
+    TEST_CASE("bounded preflight limits individual metadata keys to 4096 bytes")
+    {
+        const TempDirectory temporary;
+        const auto path = temporary.dir / "long-key.gguf";
+        std::string key(LongKeyMarker);
+        key.resize(4096, 'k');
+        write_tensor_model(path, key.c_str());
+        REQUIRE(inspect_model(path).has_value());
+
+        key += 'k';
+        write_tensor_model(path, key.c_str());
+        const auto result = inspect_model(path);
+        CHECK_FALSE(result.has_value());
+
+        const auto duplicate_path = temporary.dir / "duplicate-long-key.gguf";
+        const std::unique_ptr<gguf_context, decltype(&gguf_free)> file(gguf_init_empty(), gguf_free);
+        REQUIRE(file);
+        auto second = key;
+        second.back() = 'z';
+        gguf_set_val_u32(file.get(), key.c_str(), 1);
+        gguf_set_val_u32(file.get(), second.c_str(), 1);
+        const auto utf8 = duplicate_path.u8string();
+        const std::string filename(utf8.begin(), utf8.end());
+        REQUIRE(gguf_write_to_file(file.get(), filename.c_str(), true));
+        {
+            std::fstream duplicate(duplicate_path, std::ios::binary | std::ios::in | std::ios::out);
+            const std::string bytes{std::istreambuf_iterator<char>(duplicate), std::istreambuf_iterator<char>()};
+            const auto offset = bytes.find(second);
+            REQUIRE(offset != std::string::npos);
+            duplicate.seekp(static_cast<std::streamoff>(offset + second.size() - 1));
+            duplicate.put(key.back());
+            REQUIRE(duplicate.good());
+        }
+        GgmlLogCapture capture;
+        const auto duplicate = inspect_model(duplicate_path);
+        CHECK_FALSE(capture.saw_long_key);
+        CHECK_FALSE(capture.logged);
+        REQUIRE_FALSE(duplicate.has_value());
+        CHECK(duplicate.error().code == ConfigCode::InvalidModel);
+        CHECK(duplicate.error().message.find(LongKeyMarker) == std::string::npos);
     }
 
     TEST_CASE("bounded preflight rejects embedded NULs in metadata keys")
