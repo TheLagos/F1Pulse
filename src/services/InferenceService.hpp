@@ -71,7 +71,7 @@ class InferenceService
     std::unique_ptr<ai::IAIEngine> m_engine;
     std::mutex m_mutex;
     std::condition_variable m_ready;
-    std::deque<Request> m_queue;
+    std::deque<std::unique_ptr<Request>> m_queue;
     std::optional<std::stop_source> m_active_stop_source;
     bool m_closing;
     std::thread m_worker;

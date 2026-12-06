@@ -549,4 +549,74 @@ TEST_CASE("T08 null engine is closed and an engine error leaves later work runna
     CHECK(events[1].request == "valid");
     CHECK(std::holds_alternative<ai::Done>(events[1].event));
 }
+
+TEST_CASE("F01 callback target moves and destruction can reenter submission")
+{
+    struct ReentrantCallback
+    {
+        InferenceService& service;
+        EventLog& log;
+
+        ReentrantCallback(InferenceService& owner, EventLog& events) : service(owner), log(events)
+        {
+        }
+
+        ReentrantCallback(const ReentrantCallback&) = default;
+
+        ReentrantCallback(ReentrantCallback&& other) noexcept : service(other.service), log(other.log)
+        {
+            service.submit("invalid", {}, {});
+        }
+
+        ~ReentrantCallback()
+        {
+            service.submit("invalid", {}, {});
+        }
+
+        void operator()(const ai::GenerationEvent& event) const
+        {
+            log.record("probe", event);
+        }
+    };
+
+    Gate active;
+    std::vector<Call> calls;
+    EventLog log;
+    InferenceService service(std::make_unique<FakeEngine>(
+        calls,
+        [&](std::string_view prompt, const ai::CallbackFunction& callback, std::stop_token stop)
+        {
+            if (prompt == "active")
+            {
+                active.block(stop);
+            }
+            complete(callback, stop);
+        }));
+
+    REQUIRE(service.submit("run", {}, ReentrantCallback(service, log)) == SubmitStatus::Accepted);
+    log.wait_for_terminal("probe");
+    REQUIRE(service.submit("active", {}, log.callback("active")) == SubmitStatus::Accepted);
+    active.wait_until_entered();
+    REQUIRE(service.submit("drain", {}, ReentrantCallback(service, log)) == SubmitStatus::Accepted);
+    for (int i = 1; i < 16; ++i)
+    {
+        REQUIRE(service.submit("queued", {}, log.callback("queued")) == SubmitStatus::Accepted);
+    }
+    CHECK(service.submit("overflow", {}, ReentrantCallback(service, log)) == SubmitStatus::QueueFull);
+    CHECK(service.submit("invalid", {}, {}) == SubmitStatus::InvalidCallback);
+    service.shutdown();
+    CHECK(service.submit("closed", {}, ReentrantCallback(service, log)) == SubmitStatus::Closed);
+    CHECK(service.submit("closed", {}, {}) == SubmitStatus::Closed);
+
+    REQUIRE(calls.size() == 2);
+    CHECK(calls[0].prompt == "run");
+    CHECK(calls[1].prompt == "active");
+    const auto& events = log.events();
+    REQUIRE(events.size() == 18);
+    CHECK(events[0].request == "probe");
+    CHECK(std::holds_alternative<ai::Done>(events[0].event));
+    CHECK(events[1].request == "active");
+    CHECK(events[2].request == "probe");
+    CHECK(std::holds_alternative<ai::Cancelled>(events[2].event));
+}
 } // namespace
