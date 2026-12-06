@@ -1,4 +1,5 @@
 #include "BackendInspector.hpp"
+#include "BackendInspectorDetail.hpp"
 #include "ResourceBudget.hpp"
 
 #include "ggml-backend.h"
@@ -150,6 +151,9 @@ auto collect_devices() -> Inventory
             const auto type = ggml_backend_dev_type(device);
             const auto* name = ggml_backend_dev_name(device);
             RawDeviceReading reading{DeviceKind::Other, name == nullptr ? "Unknown device" : name, {}, {}};
+#ifdef F1_CONFIG_VULKAN
+            const auto registry = type == GGML_BACKEND_DEVICE_TYPE_GPU ? ggml_backend_dev_backend_reg(device) : nullptr;
+#endif
             if (type == GGML_BACKEND_DEVICE_TYPE_CPU)
             {
                 reading.kind = DeviceKind::Cpu;
@@ -159,8 +163,7 @@ auto collect_devices() -> Inventory
                 reading.kind = DeviceKind::SharedGpu;
             }
 #ifdef F1_CONFIG_VULKAN
-            else if (type == GGML_BACKEND_DEVICE_TYPE_GPU &&
-                     std::string_view(ggml_backend_reg_name(ggml_backend_dev_backend_reg(device))) == "Vulkan")
+            else if (registry != nullptr && std::string_view(ggml_backend_reg_name(registry)) == "Vulkan")
             {
                 if (!vulkan)
                 {
@@ -177,8 +180,12 @@ auto collect_devices() -> Inventory
                     if (evidence != vulkan->end() && evidence->dedicated &&
                         std::ranges::count_if(*vulkan, matches_id) == 1)
                     {
-                        reading.kind = DeviceKind::DedicatedGpu;
-                        if (evidence->free_bytes && properties.memory_free <= properties.memory_total)
+                        // The pinned Vulkan host buffer allocates on device 0 of this registry.
+                        const auto host_buffer_device =
+                            ggml_backend_reg_dev_count(registry) != 0 ? ggml_backend_reg_dev_get(registry, 0) : nullptr;
+                        reading.kind = detail::classify_dedicated_vulkan_device(device, host_buffer_device);
+                        if (reading.kind == DeviceKind::DedicatedGpu && evidence->free_bytes &&
+                            properties.memory_free <= properties.memory_total)
                         {
                             reading.free_bytes = std::min<uint64_t>(*evidence->free_bytes, properties.memory_free);
                             reading.free_is_trustworthy = true;
