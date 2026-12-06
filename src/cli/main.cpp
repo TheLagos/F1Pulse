@@ -1,21 +1,27 @@
 #include "ai/LlamaEngine.hpp"
+#include "cli/Setup.hpp"
+#include "configurator/BackendInspector.hpp"
+#include "configurator/HardwareInspector.hpp"
 
 #include <condition_variable>
 #include <filesystem>
 #include <iostream>
 #include <mutex>
+#include <optional>
 #include <queue>
 #include <string>
 #include <thread>
 #include <variant>
 
 #ifdef _WIN32
-#define NOMINMAX
-#define WIN32_LEAN_AND_MEAN
-#include <windows.h>
+#include "cli/WindowsConsole.hpp"
+#else
+#include <unistd.h>
 #endif
 
 namespace ai = f1_pulse::ai;
+namespace cli = f1_pulse::cli;
+namespace config = f1_pulse::config;
 
 namespace
 {
@@ -91,27 +97,39 @@ auto default_model_path() -> std::filesystem::path
 {
     return std::filesystem::path(F1_DEFAULT_MODEL_DIR) / "Meta-Llama-3.1-8B-Instruct-Q4_K_M.gguf";
 }
+
+auto has_interactive_terminal() -> bool
+{
+#ifdef _WIN32
+    return cli::is_console_handle(GetStdHandle(STD_INPUT_HANDLE)) &&
+           cli::is_console_handle(GetStdHandle(STD_OUTPUT_HANDLE));
+#else
+    return isatty(STDIN_FILENO) != 0 && isatty(STDOUT_FILENO) != 0;
+#endif
+}
 } // namespace
 
+#ifdef _WIN32
+int wmain(int argc, wchar_t** argv)
+#else
 int main(int argc, char** argv)
+#endif
 {
 #ifdef _WIN32
     SetConsoleOutputCP(CP_UTF8);
     SetConsoleCP(CP_UTF8);
 #endif
 
-    ai::EngineConfig config;
-    config.model_path = (argc > 1) ? std::filesystem::path(argv[1]) : default_model_path();
-    config.context_size = 4096;
-    config.gpu_layers = -1;
+    const auto model = argc > 1 ? std::optional{std::filesystem::path(argv[1])} : std::nullopt;
 
     ai::LlamaEngine engine;
-
-    std::cout << "Loading model: " << config.model_path.string() << "\n";
-    if (const auto result = engine.init(config); !result)
+    const auto status = cli::run_setup(
+        engine, model, default_model_path(), has_interactive_terminal(),
+        [] { return cli::SetupResources{config::inspect_hardware(), config::inspect_backends()}; },
+        [] { return config::inspect_hardware().effective_available_ram; }, std::cin, std::cout, std::cerr);
+    if (status != cli::StartupStatus::Ready)
     {
-        std::cerr << "Failed to load model: " << result.error().message << "\n";
-        return 1;
+        return status == cli::StartupStatus::Cancelled ? 0 : 1;
     }
     std::cout << "Model loaded. Type 'exit' to quit.\n";
 
@@ -139,8 +157,7 @@ int main(int argc, char** argv)
         std::jthread worker(
             [&](std::stop_token stoken)
             {
-                engine.infer(
-                    prompt, [&queue](const ai::GenerationEvent& event) { queue.push(event); }, stoken, params);
+                engine.infer(prompt, [&queue](const ai::GenerationEvent& event) { queue.push(event); }, stoken, params);
             });
 
         std::cout << "Rookie >> ";

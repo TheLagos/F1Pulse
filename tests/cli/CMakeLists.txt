@@ -1,0 +1,6 @@
+add_executable(f1_cli_setup_tests unit/SetupTests.cpp integration/SetupIntegrationTests.cpp)
+target_compile_features(f1_cli_setup_tests PRIVATE cxx_std_23)
+target_include_directories(f1_cli_setup_tests PRIVATE support ../configurator/support)
+target_link_libraries(f1_cli_setup_tests PRIVATE f1::cli_setup f1::config doctest::doctest f1_warnings ggml)
+add_test(NAME cli.setup COMMAND f1_cli_setup_tests)
+set_tests_properties(cli.setup PROPERTIES LABELS "unit;integration")

@@ -8,7 +8,7 @@
 ## 1. Sources
 
 ```sh
-git clone --recurse-submodules --branch feature/ai-engine https://github.com/TheLagos/F1Pulse.git
+git clone --recurse-submodules --branch develop https://github.com/TheLagos/F1Pulse.git
 cd F1Pulse
 ```
 
@@ -53,6 +53,8 @@ cmake --build --preset linux-gcc-cpu
 ctest --preset linux-gcc-cpu --no-tests=error -V
 ```
 
+On Linux, GGUF tests use a private directory on a supported writable filesystem. They try the system temporary directory, `/tmp`, then `/dev/shm`. This lets tests use the distro filesystem in WSL2 or tmpfs in a container with an overlay-backed `/tmp`. If none of these locations works, the fixture tests fail with a diagnostic. On Windows, fixtures use the system temporary directory.
+
 ### GitHub Actions
 
 The [CPU CI workflow](.github/workflows/cpu-ci.yml) runs on all branch pushes and on `opened`, `synchronize`, `reopened`, and `edited` events for pull requests targeting `develop` or `main`. Pull request jobs build GitHub's test merge commit.
@@ -76,7 +78,7 @@ Verify that an up-to-date integration PR is eligible to merge with both checks p
 
 ## 3. Run the console with a model
 
-Download a chat-tuned GGUF model from Hugging Face and put it in `model/`. The default is **Meta-Llama-3.1-8B-Instruct, Q4_K_M** (about 5 GB).
+Place a local, chat-tuned, single-file GGUF model in `model/` or pass its path when you start the console. The default is **Meta-Llama-3.1-8B-Instruct, Q4_K_M** (about 5 GB).
 
 ```
 F1Pulse/model/Meta-Llama-3.1-8B-Instruct-Q4_K_M.gguf
@@ -98,11 +100,24 @@ F1Pulse/model/Meta-Llama-3.1-8B-Instruct-Q4_K_M.gguf
 f1_pulse [path/to/model.gguf]
 ```
 
-Without an argument, the program loads `model/Meta-Llama-3.1-8B-Instruct-Q4_K_M.gguf` from the project root. Type a question and press Enter; type `exit` to quit.
+Run without an argument in a terminal to open model setup. Enter the model path as written on disk or press Enter for the default. Review the proposed context, threads, CPU or full-GPU mode, and memory reserves. Choose **Accept**, **Edit**, or **Quit**. End of input also cancels setup. A load failure offers reconfiguration and requires a new confirmation before retrying.
+
+Pass a positional model path to use the validated automatic profile and skip the setup prompts. Quote shell arguments that contain spaces. With redirected input or output and no positional path, the console uses the default model path. Windows accepts Unicode through native positional arguments. Interactive path entry depends on the console host's UTF-8 support.
+
+After the model loads, type your question and press Enter. Type `exit` to quit.
+
+### Setup limits
+
+- The inspector reads the file's GGUF metadata and checks declared tensor ranges. Keep the selected file unchanged throughout setup and loading. The metadata preflight is limited to 64 MiB, 4,096 keys of up to 4,096 bytes each, 16,384 tensor descriptors, and 1,048,576 elements per metadata array.
+- Linux model inspection requires `openat2()` (Linux 5.6 or newer) and procfs. It rejects symlinks in the selected path and checks the opened file's kernel mount type. Regular files on ext-family, XFS, Btrfs, or tmpfs are supported. Network and unverified filesystem types are refused before reading GGUF data. Path resolution and attribute checks may still involve network I/O. WSL2 Windows-drive mounts such as `/mnt/d` are unsupported for model loading. Store models on the Linux distro filesystem and pass that path to the console.
+- Windows setup checks the drive mapping and parent directories by pathname and rejects reparse points on the final opened file. A concurrent local process with access to change a drive mapping or parent directory can redirect a later path lookup. This is an accepted v0.1 limitation. On both platforms, the engine reopens the model by pathname after inspection, so keep the path and file stable until loading finishes.
+- Budgets use available RAM and preserve OS headroom, including for full GPU offload. Linux also accounts for visible finite cgroup v2 limits. Windows RAM figures come from `GlobalMemoryStatusEx`. The same file-size estimate applies across supported contexts. Free memory can change before allocation, and successful inspection can still be followed by a load error.
+- Automatic context is the largest of 4096, 2048, and 1024 tokens within the model's training context. Manual requests can use any value from 1024 to 4096 within that limit. The requested value is preserved in `EngineConfig`. llama.cpp pads runtime context to a multiple of 256 tokens, so a request for 3000 can allocate 3072.
+- Setup allows up to eight threads and respects known effective logical CPU capacity. CPU and full GPU are the two offload choices. The existing chat loop requests up to 1024 generated tokens, so leave room for the prompt as well. A 1024-token context can report context overflow for a chat request.
 
 ## Optional GPU build (Vulkan)
 
-The backend is chosen at **build time**, so the Vulkan build is a separate build folder and a separate executable. With a Vulkan build, the layers set by `gpu_layers` are loaded into video memory and computed on the GPU, which makes generation much faster than on the CPU. The rest of the model stays in RAM. A CPU build ignores `gpu_layers`.
+The backend is chosen at **build time**. A Vulkan build can propose full offload when ggml exposes one verified dedicated device with trustworthy free VRAM and both RAM and VRAM budgets fit. Shared memory, ambiguous device identity, or unavailable memory readings lead to CPU mode. The Vulkan check matches the ggml device by PCI identity and uses the driver's memory budget extension.
 
 Requirements: a GPU with a Vulkan driver and the **Vulkan SDK including `glslc`**.
 
@@ -134,7 +149,7 @@ To check that the GPU is used, run `f1_pulse.exe 2> run.log` and look in `run.lo
 
 Then use `cmake --preset wvk` and `cmake --build --preset wvk`; the executable is in `D:\b\vk\src\cli\Release\`.
 
-CUDA and Metal can be selected with `-DF1_GPU_BACKEND=CUDA|METAL`, but they have no presets and are untested.
+Select CUDA with `-DF1_GPU_BACKEND=CUDA`. The configurator uses CPU mode when it cannot verify dedicated GPU memory. For macOS builds, `-DF1_GPU_BACKEND=METAL` selects Metal. Model startup on macOS is unsupported because the configurator cannot determine effective available RAM.
 
 ## Troubleshooting
 
@@ -146,10 +161,10 @@ CUDA and Metal can be selected with `-DF1_GPU_BACKEND=CUDA|METAL`, but they have
 | `Visual Studio 18 2026` missing from `cmake --help` | Use CMake 4.2 or newer. If CMake lists the generator but cannot find the instance, check the VS 2026 C++ workload and Windows SDK in Visual Studio Installer. |
 | `gcc`, `g++`, `cmake`, `ctest`, or `ninja` missing in Ubuntu | Install `build-essential`, `cmake`, and `ninja-build` in the Ubuntu WSL2 distribution used for the build. |
 | Model not found | Put the `.gguf` into `model/` or pass its path as an argument. |
-| Process dies on start (`Killed`) | Not enough RAM. In Docker/WSL2 raise the limit in `.wslconfig`, or use a smaller model. |
+| Setup reports insufficient RAM, or the process is killed while loading | Try a smaller model. If you control the container or WSL2 memory limit, check the effective limit and current usage. |
 | Vulkan configure stops with a message about the SDK | Install the Vulkan SDK and make sure `glslc` is available. |
 | Vulkan build fails with `MSB6003` / "compiler broken" | Path too long, see the section above. |
-| Vulkan build runs out of GPU memory | Lower `gpu_layers` in `src/cli/main.cpp`. |
+| Vulkan model load runs out of GPU memory | Reconfigure and select CPU mode if the RAM budget fits, or use a smaller model. |
 | Garbled characters in the console | Use a font with Cyrillic support. The program already switches the Windows console to UTF-8. |
 | Cache refers to a different build environment | Check which preset and build directory you selected. Use an independent directory for each environment. |
 
@@ -184,3 +199,5 @@ f1_add_module(<name>
 ```
 
 and add `add_subdirectory(<name>)` to `src/CMakeLists.txt`. Unit tests in `src/<name>/tests/` are picked up automatically.
+
+Configurator and CLI setup tests live under `tests/configurator/` and `tests/cli/`, with separate unit and integration sources. `tests/CMakeLists.txt` registers both directories when `F1_BUILD_TESTS` is enabled. Check formatting for these sources directly with `clang-format --style=file --dry-run --Werror`.
