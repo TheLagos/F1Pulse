@@ -287,6 +287,50 @@ TEST_CASE("wizard validates refreshed effective RAM after Accept and before init
     }
 }
 
+TEST_CASE("positional startup validates refreshed effective RAM before init without prompting")
+{
+    const fixture::TempDirectory temp;
+    const auto model = temp.dir / "valid.gguf";
+    fixture::write_gguf(model, fixture::MetadataFixture::Valid);
+    const fixture::ConfigFixture f;
+    std::optional<uint64_t> refreshed;
+    SUBCASE("effective RAM becomes insufficient")
+    {
+        refreshed = 3 * fixture::GiB;
+    }
+    SUBCASE("effective RAM becomes unknown")
+    {
+    }
+
+    FakeEngine engine;
+    NoReadBuffer buffer;
+    std::istream input(&buffer);
+    std::ostringstream output;
+    std::ostringstream errors;
+    int refreshes = 0;
+    const auto read_ram = [&]
+    {
+        ++refreshes;
+        CHECK(engine.calls == 0);
+        CHECK(output.str().find("Mode: ") != std::string::npos);
+        return refreshed;
+    };
+
+    CHECK(cli::run_setup(
+              engine, model, {}, true, [&] { return cli::SetupResources{f.hardware, f.backend}; }, read_ram, input,
+              output, errors) == cli::StartupStatus::Failed);
+    CHECK(refreshes == 1);
+    CHECK(engine.calls == 0);
+    CHECK_FALSE(buffer.read);
+    CHECK(output.str().find("GGUF path (") == std::string::npos);
+    CHECK(output.str().find("[A] Accept") == std::string::npos);
+    CHECK(output.str().find("[R] Reconfigure") == std::string::npos);
+    CHECK(output.str().find("Loading model:") == std::string::npos);
+    const auto diagnostic =
+        refreshed ? "Insufficient available RAM after reserve." : "Effective available RAM is unknown.";
+    CHECK(errors.str().find(diagnostic) != std::string::npos);
+}
+
 #ifdef _WIN32
 TEST_CASE("Windows console detection rejects the NUL character device")
 {

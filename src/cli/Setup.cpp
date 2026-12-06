@@ -283,10 +283,7 @@ auto run_setup(ai::IAIEngine& engine, const std::optional<std::filesystem::path>
                 }
             }
 
-            if (wizard)
-            {
-                hardware.effective_available_ram = read_effective_ram();
-            }
+            hardware.effective_available_ram = read_effective_ram();
             const auto accepted = config::validate(*model, hardware, backends, profile->config);
             if (!accepted)
             {
