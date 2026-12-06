@@ -53,7 +53,7 @@ cmake --build --preset linux-gcc-cpu
 ctest --preset linux-gcc-cpu --no-tests=error -V
 ```
 
-Model fixtures use the system temporary directory. In WSL2, prefix the CTest command with `TMPDIR=/tmp` if your temporary directory is on a Windows drive. In a container with an overlay-backed `/tmp`, use a supported mount such as tmpfs at `/dev/shm`.
+On Linux, GGUF tests use a private directory on a supported writable filesystem. They try the system temporary directory, `/tmp`, then `/dev/shm`. This lets tests use the distro filesystem in WSL2 or tmpfs in a container with an overlay-backed `/tmp`. If none of these locations works, the fixture tests fail with a diagnostic. On Windows, fixtures use the system temporary directory.
 
 ### GitHub Actions
 

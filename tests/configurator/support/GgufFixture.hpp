@@ -10,6 +10,17 @@
 #include <memory>
 #include <random>
 
+#ifdef __linux__
+#include "configurator/ModelInspector.hpp"
+
+#include <array>
+#include <sstream>
+#include <utility>
+
+#include <dirent.h>
+#include <sys/stat.h>
+#endif
+
 namespace f1_pulse::config::test
 {
 class TempDirectory
@@ -19,9 +30,35 @@ class TempDirectory
     {
         const auto now = std::chrono::steady_clock::now().time_since_epoch().count();
         std::random_device random;
-        dir = std::filesystem::temp_directory_path() /
-              ("f1-config-test-" + std::to_string(now) + "-" + std::to_string(random()));
+        const auto name = "f1-config-test-" + std::to_string(now) + "-" + std::to_string(random());
+#ifdef __linux__
+        std::error_code error;
+        const std::array roots{std::filesystem::temp_directory_path(error), std::filesystem::path("/tmp"),
+                               std::filesystem::path("/dev/shm")};
+        for (const auto& root : roots)
+        {
+            if (root.empty())
+            {
+                continue;
+            }
+            const auto resolved = std::filesystem::canonical(root, error);
+            if (error || !supports_gguf_fixtures(resolved))
+            {
+                continue;
+            }
+            auto candidate = resolved / name;
+            if (mkdir(candidate.c_str(), S_IRWXU) == 0)
+            {
+                dir = std::move(candidate);
+                return;
+            }
+        }
+        FAIL("Cannot create a private GGUF fixture directory on a supported filesystem (temporary directory, /tmp, or "
+             "/dev/shm).");
+#else
+        dir = std::filesystem::temp_directory_path() / name;
         REQUIRE(std::filesystem::create_directory(dir));
+#endif
     }
 
     ~TempDirectory()
@@ -34,6 +71,32 @@ class TempDirectory
     auto operator=(const TempDirectory&) -> TempDirectory& = delete;
 
     std::filesystem::path dir;
+
+#ifdef __linux__
+  private:
+    static auto supports_gguf_fixtures(const std::filesystem::path& path) -> bool
+    {
+        const auto close_directory = [](DIR* directory) { closedir(directory); };
+        const std::unique_ptr<DIR, decltype(close_directory)> directory(opendir(path.c_str()));
+        if (!directory)
+        {
+            return false;
+        }
+        const auto fd = dirfd(directory.get());
+        std::ifstream fdinfo("/proc/self/fdinfo/" + std::to_string(fd));
+        for (std::string line; std::getline(fdinfo, line);)
+        {
+            std::istringstream fields(line);
+            std::string key, id;
+            if (fields >> key >> id && key == "mnt_id:")
+            {
+                std::ifstream mountinfo("/proc/self/mountinfo");
+                return detail::classify_linux_filesystem(mountinfo, id) == detail::LinuxFilesystem::Local;
+            }
+        }
+        return false;
+    }
+#endif
 };
 
 enum class MetadataFixture

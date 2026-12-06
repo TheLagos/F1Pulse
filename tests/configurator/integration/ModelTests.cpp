@@ -97,6 +97,18 @@ TEST_SUITE("model")
     }
 
 #ifdef __linux__
+    TEST_CASE("Linux GGUF fixtures use a private writable directory")
+    {
+        using std::filesystem::perms;
+        const TempDirectory fixture;
+        const auto permissions = std::filesystem::status(fixture.dir).permissions();
+        CHECK((permissions & (perms::owner_all | perms::group_all | perms::others_all)) == perms::owner_all);
+
+        const auto path = fixture.dir / "fixture.gguf";
+        write_gguf(path, MetadataFixture::Valid);
+        CHECK(inspect_model(path).has_value());
+    }
+
     TEST_CASE("Linux opens a local model and rejects symlinked files and parents")
     {
         const TempDirectory fixture;
