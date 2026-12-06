@@ -231,19 +231,59 @@ TEST_CASE("wizard uses effective RAM sampled after model path input")
         const auto read_ram = [&]
         {
             ++refreshes;
-            CHECK(input.tellg() == std::streampos{1});
+            CHECK(input.tellg() == std::streampos{refreshes == 1 ? 1 : 3});
             return test.refreshed;
         };
         const auto& model = test.valid_model ? valid : malformed;
         CHECK(cli::run_setup(engine, {}, model, true, read_resources, read_ram, input, output, errors) ==
               cli::StartupStatus::Failed);
-        CHECK(refreshes == 1);
+        CHECK(refreshes == (test.init_calls != 0 ? 2 : 1));
         CHECK(engine.calls == test.init_calls);
         CHECK(errors.str().find(test.diagnostic) != std::string::npos);
         CHECK(errors.str().find("Invalid or truncated GGUF metadata") == std::string::npos);
         CHECK((output.str().find("[A] Accept") != std::string::npos) == (test.init_calls != 0));
         CHECK(output.str().find(test.initial == sufficient ? "Effective available RAM: 16.00 GiB"
                                                            : "Effective available RAM: 3.00 GiB") != std::string::npos);
+    }
+}
+
+TEST_CASE("wizard validates refreshed effective RAM after Accept and before init")
+{
+    const fixture::TempDirectory temp;
+    const auto model = temp.dir / "valid.gguf";
+    fixture::write_gguf(model, fixture::MetadataFixture::Valid);
+    const fixture::ConfigFixture f;
+    for (const auto at_accept : {std::optional<uint64_t>{3 * fixture::GiB}, std::optional<uint64_t>{}})
+    {
+        CAPTURE(at_accept.has_value());
+        FakeEngine engine;
+        std::istringstream input("\na\nq\n");
+        std::ostringstream output;
+        std::ostringstream errors;
+        int refreshes = 0;
+        const auto read_ram = [&]() -> std::optional<uint64_t>
+        {
+            ++refreshes;
+            CHECK(engine.calls == 0);
+            if (input.tellg() == std::streampos{3})
+            {
+                CHECK(output.str().find("[A] Accept") != std::string::npos);
+                CHECK(output.str().find("Loading model:") == std::string::npos);
+                return at_accept;
+            }
+            CHECK(input.tellg() == std::streampos{1});
+            return f.hardware.effective_available_ram;
+        };
+        CHECK(cli::run_setup(
+                  engine, {}, model, true, [&] { return cli::SetupResources{f.hardware, f.backend}; }, read_ram, input,
+                  output, errors) == cli::StartupStatus::Failed);
+        CHECK(refreshes == 2);
+        CHECK(engine.calls == 0);
+        CHECK(output.str().find("[R] Reconfigure") != std::string::npos);
+        const auto diagnostic =
+            at_accept ? "Insufficient available RAM after reserve." : "Effective available RAM is unknown.";
+        CHECK(errors.str().find(diagnostic) != std::string::npos);
+        CHECK(errors.str().find("fixture init error") == std::string::npos);
     }
 }
 
