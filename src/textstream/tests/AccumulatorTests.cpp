@@ -97,3 +97,59 @@ TEST_CASE("push after flush returns empty ready and no stop")
     CHECK(result.ready.empty());
     CHECK_FALSE(result.stop_hit);
 }
+
+TEST_CASE("B04 three- and four-byte UTF-8 code points are held until complete")
+{
+    const std::vector<std::string> stops;
+    Accumulator acc(stops);
+
+    const auto first = acc.push("\xE2");
+    CHECK(first.ready.empty());
+    CHECK_FALSE(first.stop_hit);
+
+    const auto second = acc.push("\x82");
+    CHECK(second.ready.empty());
+    CHECK_FALSE(second.stop_hit);
+
+    const auto third = acc.push("\xAC\xF0\x9F");
+    CHECK(third.ready == "\xE2\x82\xAC"); // U+20AC EURO SIGN
+    CHECK_FALSE(third.stop_hit);
+
+    const auto fourth = acc.push("\x8F");
+    CHECK(fourth.ready.empty());
+    CHECK_FALSE(fourth.stop_hit);
+
+    const auto last = acc.push("\x81");
+    CHECK(last.ready == "\xF0\x9F\x8F\x81"); // U+1F3C1 CHEQUERED FLAG
+    CHECK_FALSE(last.stop_hit);
+}
+
+TEST_CASE("B05 the earliest stop wins when a multibyte stop crosses pushes")
+{
+    const std::vector<std::string> stops{"END", "\xE2\x82\xACSTOP"};
+    Accumulator acc(stops);
+
+    const auto first = acc.push("before \xE2\x82");
+    CHECK_FALSE(first.stop_hit);
+
+    const auto second = acc.push("\xACSTOP hidden END trailing");
+    CHECK(second.stop_hit);
+    CHECK(first.ready + second.ready == "before ");
+    CHECK(acc.flush().empty());
+}
+
+TEST_CASE("B06 flush emits complete buffered text and drops an incomplete UTF-8 tail")
+{
+    const std::vector<std::string> stops{"END"};
+    Accumulator acc(stops);
+
+    const auto first = acc.push("hello EN\xF0\x9F\x8F");
+    CHECK(first.ready == "hello ");
+    CHECK_FALSE(first.stop_hit);
+    CHECK(acc.flush() == "EN");
+    CHECK(acc.flush().empty());
+
+    const auto later = acc.push("\x81more text END");
+    CHECK(later.ready.empty());
+    CHECK_FALSE(later.stop_hit);
+}
