@@ -1,2 +1,5 @@
 add_subdirectory(configurator)
 add_subdirectory(cli)
+add_subdirectory(services)
+add_subdirectory(ai)
+add_subdirectory(textstream)

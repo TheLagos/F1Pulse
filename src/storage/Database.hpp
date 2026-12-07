@@ -5,7 +5,7 @@
 
 namespace f1_pulse::storage
 {
-/// @brief
+/// @brief In-memory document prototype for future embedding-based vector retrieval, outside the current coursework.
 struct DocumentNode
 {
     std::string id;
@@ -13,7 +13,7 @@ struct DocumentNode
     std::vector<float> embedding;
 };
 
-/// @brief
+/// @brief In-memory database prototype for future embedding-based vector retrieval, outside the current coursework.
 class Database
 {
   private:
