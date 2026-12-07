@@ -25,15 +25,13 @@ InferenceService::~InferenceService()
 auto InferenceService::submit(std::string prompt, ai::SamplingParams params, ai::CallbackFunction callback)
     -> SubmitStatus
 {
-    // Construct and destroy callback targets outside the lock, including on rejection.
-    auto request = std::make_unique<Request>(std::move(prompt), std::move(params), std::move(callback));
     {
         const std::lock_guard lock(m_mutex);
         if (m_closing)
         {
             return SubmitStatus::Closed;
         }
-        if (!request->callback)
+        if (!callback)
         {
             return SubmitStatus::InvalidCallback;
         }
@@ -41,7 +39,21 @@ auto InferenceService::submit(std::string prompt, ai::SamplingParams params, ai:
         {
             return SubmitStatus::QueueFull;
         }
-        request->stop_source = std::stop_source{};
+    }
+
+    // Construct and destroy callback targets outside the lock, including on rejection.
+    auto request =
+        std::make_unique<Request>(std::move(prompt), std::move(params), std::move(callback), std::stop_source{});
+    {
+        const std::lock_guard lock(m_mutex);
+        if (m_closing)
+        {
+            return SubmitStatus::Closed;
+        }
+        if (m_queue.size() == max_pending_requests)
+        {
+            return SubmitStatus::QueueFull;
+        }
         m_queue.push_back(std::move(request));
     }
 
