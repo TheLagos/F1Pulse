@@ -63,6 +63,7 @@ class InferenceService
         std::string prompt;
         ai::SamplingParams params;
         ai::CallbackFunction callback;
+        std::stop_source stop_source{std::nostopstate};
     };
 
     static constexpr std::size_t max_pending_requests = 16;
@@ -74,6 +75,7 @@ class InferenceService
     std::condition_variable m_ready;
     std::deque<std::unique_ptr<Request>> m_queue;
     std::optional<std::stop_source> m_active_stop_source;
+    std::optional<ai::GenerationEvent> m_generic_failure;
     bool m_closing;
     std::thread m_worker;
 };

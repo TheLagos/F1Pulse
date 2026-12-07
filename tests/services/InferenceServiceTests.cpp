@@ -11,6 +11,7 @@
 #include <latch>
 #include <memory>
 #include <mutex>
+#include <new>
 #include <stdexcept>
 #include <stop_token>
 #include <string>
@@ -626,6 +627,7 @@ TEST_CASE("F02 backend exceptions preserve terminal events and leave later work 
     bool emit_chunk = false;
     bool emit_done = false;
     bool throw_nonstandard = false;
+    bool throw_bad_alloc = false;
     SUBCASE("throw before emitting any event")
     {
     }
@@ -640,6 +642,10 @@ TEST_CASE("F02 backend exceptions preserve terminal events and leave later work 
     SUBCASE("throw a non-standard exception")
     {
         throw_nonstandard = true;
+    }
+    SUBCASE("throw std::bad_alloc")
+    {
+        throw_bad_alloc = true;
     }
 
     Gate failing;
@@ -668,6 +674,10 @@ TEST_CASE("F02 backend exceptions preserve terminal events and leave later work 
             if (throw_nonstandard)
             {
                 throw 42;
+            }
+            if (throw_bad_alloc)
+            {
+                throw std::bad_alloc{};
             }
             throw std::runtime_error("private backend detail");
         }));

@@ -11,6 +11,8 @@ InferenceService::InferenceService(std::unique_ptr<ai::IAIEngine> engine)
 {
     if (m_engine)
     {
+        m_generic_failure.emplace(
+            ai::Failed{{ai::EngineErrorCode::DecodeFailed, "Inference backend threw an exception"}});
         m_worker = std::thread(&InferenceService::run, this);
     }
 }
@@ -39,6 +41,7 @@ auto InferenceService::submit(std::string prompt, ai::SamplingParams params, ai:
         {
             return SubmitStatus::QueueFull;
         }
+        request->stop_source = std::stop_source{};
         m_queue.push_back(std::move(request));
     }
 
@@ -98,7 +101,7 @@ void InferenceService::run()
             closing = m_closing;
             if (!closing)
             {
-                token = m_active_stop_source.emplace().get_token();
+                token = m_active_stop_source.emplace(std::move(request->stop_source)).get_token();
             }
         }
 
@@ -140,7 +143,7 @@ void InferenceService::run()
 
         if (!terminal_forwarded)
         {
-            request->callback(ai::Failed{{ai::EngineErrorCode::DecodeFailed, "Inference backend threw an exception"}});
+            request->callback(*m_generic_failure);
         }
     }
 }
