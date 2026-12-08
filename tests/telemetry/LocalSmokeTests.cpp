@@ -67,6 +67,8 @@ TEST_SUITE("local_smoke")
         const auto ver = summarize(*session, "VER");
         const auto compared = compare_laps(ham, ver);
 
+        CHECK(ham.diagnostics.empty());
+        CHECK(ver.diagnostics.empty());
         CHECK(ham.coverage.sample_count == 704);
         CHECK(ver.coverage.sample_count == 705);
         CHECK(ham.coverage.excluded_intervals == std::optional<std::size_t>{0});

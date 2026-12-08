@@ -7,11 +7,49 @@
 #include <fstream>
 #include <random>
 
+#ifdef __linux__
+#include <linux/magic.h>
+#include <sys/syscall.h>
+#include <sys/vfs.h>
+#include <unistd.h>
+
+namespace
+{
+struct FilesystemOverride
+{
+    std::filesystem::path path;
+    unsigned long type;
+};
+
+thread_local const FilesystemOverride* filesystem_override = nullptr;
+} // namespace
+
+// Substitute the kernel's filesystem type for one fixture file in this test executable.
+extern "C" auto statfs(const char* path, struct statfs* info) noexcept -> int
+{
+    if (filesystem_override && filesystem_override->path.native() == path)
+    {
+        *info = {};
+        info->f_type = static_cast<decltype(info->f_type)>(filesystem_override->type);
+        return 0;
+    }
+    return static_cast<int>(::syscall(SYS_statfs, path, info));
+}
+#endif
+
+#ifdef _WIN32
+namespace f1_pulse::telemetry::detail
+{
+auto windows_namespace_path(std::wstring_view path) -> bool;
+}
+#endif
+
 namespace f1_pulse::telemetry::test
 {
 namespace
 {
 namespace fs = std::filesystem;
+using namespace std::literals;
 
 constexpr std::string_view session_info = R"({
     "t0_date":"2024-07-07T13:04:57.029000","total_laps":52,
@@ -97,8 +135,9 @@ template <typename T> void check_error(const Result<T>& result, ErrorCode code)
 
 auto has_diagnostic(const std::vector<Diagnostic>& diagnostics, DiagnosticCode code, int lap) -> bool
 {
-    return std::ranges::any_of(diagnostics, [=](const Diagnostic& diagnostic)
-                               { return diagnostic.code == code && diagnostic.lap.lap_number == lap; });
+    return std::ranges::any_of(
+        diagnostics, [=](const Diagnostic& diagnostic)
+        { return diagnostic.code == code && diagnostic.lap && diagnostic.lap->lap_number == lap; });
 }
 
 auto repeat_array(std::string_view token, int n) -> std::string
@@ -278,6 +317,178 @@ TEST_SUITE("loader")
         CHECK(std::ranges::any_of(malformed->diagnostics, is_bad_row));
     }
 
+    TEST_CASE("F05 unkeyable lap rows leave a valid sibling available")
+    {
+        RaceFixture fixture;
+        const auto session = fixture.session();
+        for (const auto token : {"null"sv, R"("3")"sv, "3.0"sv, "0"sv, "2147483648"sv, "1e309"sv})
+        {
+            CAPTURE(token);
+            auto rows = std::string(ham_timing);
+            rows.replace(rows.find("[4,3]") + 3, 1, token);
+            fixture.write("HAM/laptimes.json", rows);
+            const auto sibling = load_lap(session, "HAM", 4);
+            REQUIRE(sibling.has_value());
+            CHECK(sibling->consistent_join);
+            CHECK(sibling->timing.lap_seconds == std::optional{91.0});
+            CHECK(std::ranges::any_of(sibling->diagnostics,
+                                      [](const Diagnostic& diagnostic)
+                                      {
+                                          return diagnostic.code == DiagnosticCode::InvalidDriverRow &&
+                                                 !diagnostic.lap && diagnostic.file == fs::path("HAM/laptimes.json") &&
+                                                 diagnostic.field == "lap" && diagnostic.source_row_index == 1;
+                                      }));
+            const auto unpaired = load_lap(session, "HAM", 3);
+            REQUIRE(unpaired.has_value());
+            CHECK_FALSE(unpaired->consistent_join);
+            CHECK_FALSE(unpaired->timing.lap_seconds.has_value());
+            CHECK(has_diagnostic(unpaired->diagnostics, DiagnosticCode::MissingDriverRow, 3));
+        }
+    }
+
+    TEST_CASE("F06 overflow in a driver timing cell is a row-scoped invalid value")
+    {
+        RaceFixture fixture;
+        auto shared = std::string(session_timing);
+        shared.replace(shared.find("[29,30,31]"), 10, "[null,30,31]");
+        fixture.write("session_laptimes.json", shared);
+        const auto session = fixture.session();
+        const auto write_sector = [&](std::string_view token)
+        {
+            auto rows = std::string(ham_timing);
+            rows.replace(rows.find("[30,29]") + 4, 2, token);
+            fixture.write("HAM/laptimes.json", rows);
+        };
+        write_sector("1e309");
+        const auto sibling = load_lap(session, "HAM", 4);
+        REQUIRE(sibling.has_value());
+        CHECK(sibling->consistent_join);
+        CHECK(sibling->timing.sector_seconds[0] == std::optional{30.0});
+        CHECK(std::ranges::any_of(sibling->diagnostics,
+                                  [](const Diagnostic& diagnostic)
+                                  {
+                                      return diagnostic.code == DiagnosticCode::InvalidDriverRow &&
+                                             diagnostic.lap == LapKey{"HAM", 3} && diagnostic.field == "s1";
+                                  }));
+        const auto overflowed = load_lap(session, "HAM", 3);
+        REQUIRE(overflowed.has_value());
+        CHECK_FALSE(overflowed->consistent_join);
+        CHECK_FALSE(overflowed->timing.lap_seconds.has_value());
+        for (const auto missing : {"null", R"("None")"})
+        {
+            write_sector(missing);
+            const auto lap = load_lap(session, "HAM", 3);
+            REQUIRE(lap.has_value());
+            CHECK(lap->consistent_join);
+            CHECK_FALSE(lap->timing.sector_seconds[0].has_value());
+        }
+        for (const auto malformed : {"1e309.1", "1e309 29", "1e+"})
+        {
+            write_sector(malformed);
+            check_error(load_lap(session, "HAM", 4), ErrorCode::InvalidJson);
+        }
+    }
+
+    TEST_CASE("F07 the supported timestamp has a complete valid clock time")
+    {
+        RaceFixture fixture;
+        constexpr auto pinned = "2024-07-07T13:04:57.029000"sv;
+        auto write_date = [&](std::string_view date)
+        {
+            auto info = std::string(session_info);
+            info.replace(info.find(pinned), pinned.size(), date);
+            fixture.write("session_info.json", info);
+        };
+        for (const auto date : {"2024-07-07T"sv, "2024-07-07Ttext"sv, "2024-07-07T24:00:00"sv, "2024-07-07T13:60:00"sv,
+                                "2024-07-07T13:04:60"sv, "2024-07-07T13:04:57."sv, "2024-07-07T13:04:57.029junk"sv,
+                                "2024-07-32T13:04:57"sv, "2024-07-07T13:04:57Z"sv})
+        {
+            CAPTURE(date);
+            write_date(date);
+            check_error(load_session(fixture.root), ErrorCode::UnsupportedSession);
+        }
+        for (const auto date : {pinned, "2024-07-07T00:00:00"sv, "2024-07-07T23:59:59.0001"sv})
+        {
+            write_date(date);
+            CHECK(fixture.session().source().date_text == date);
+        }
+    }
+
+    TEST_CASE("F10 duplicate JSON members fail in both parse paths")
+    {
+        RaceFixture fixture;
+        const auto session = fixture.session();
+        fixture.write("drivers.json", R"({"drivers":[],"drivers":[{"driver":"HAM"},{"driver":"VER"}]})");
+        check_error(load_session(fixture.root), ErrorCode::DuplicateKey);
+        fixture.write("drivers.json", R"({"drivers":[{"driver":"VER","\u0064river":"HAM"},{"driver":"VER"}]})");
+        check_error(load_session(fixture.root), ErrorCode::DuplicateKey);
+
+        fixture.write("HAM/3_tel.json", R"({"tel":{"time":[0],"distance":[0],"speed":[1e309],"speed":[310],
+                                            "throttle":[70],"brake":[1]}})");
+        check_error(load_trace(session, "HAM", 3), ErrorCode::DuplicateKey);
+        fixture.write("HAM/laptimes.json",
+                      R"({"drv":["HAM"],"lap":[3],"s1":[1e309],"time":[91],"time":[90],"s2":[36],"s3":[25]})");
+        check_error(load_lap(session, "HAM", 3), ErrorCode::DuplicateKey);
+        fixture.write("HAM/3_tel.json", R"({"tel":{"time":[0],"distance":[0],"speed":[310],"throttle":[70],"brake":[1]},
+                                           "notes":[{"speed":1},{"speed":2}]})");
+        CHECK(load_trace(session, "HAM", 3).has_value());
+    }
+
+#ifdef _WIN32
+    TEST_CASE("F11 Windows rejects UNC and device namespaces before path resolution")
+    {
+        // Exercise the lexical guard without asking Windows to resolve a remote name.
+        for (const auto path : {LR"(\\server\share\Race)", LR"(\\?\UNC\server\share\Race)", LR"(\\.\C:\Race)",
+                                L"//server/share/Race", LR"(\/server\share\Race)"})
+        {
+            CHECK(detail::windows_namespace_path(path));
+        }
+        CHECK_FALSE(detail::windows_namespace_path(LR"(C:\Race)"));
+        CHECK_FALSE(detail::windows_namespace_path(LR"(\Race)"));
+        RaceFixture fixture;
+        auto local = fixture.root;
+        local.make_preferred();
+        check_error(load_session(std::wstring(LR"(\\?\)") + local.native()), ErrorCode::InvalidRoot);
+    }
+#endif
+
+#ifdef __linux__
+    TEST_CASE("F12 known network filesystems are refused even on a selected descendant file")
+    {
+        RaceFixture fixture;
+        const auto session = fixture.session();
+        FilesystemOverride selected{fs::canonical(fixture.root / "HAM/3_tel.json"), 0};
+        struct ScopedOverride
+        {
+            explicit ScopedOverride(const FilesystemOverride& filesystem)
+            {
+                filesystem_override = &filesystem;
+            }
+            ~ScopedOverride()
+            {
+                filesystem_override = nullptr;
+            }
+        } scoped_override(selected);
+
+        constexpr std::array<unsigned long, 5> remote_types{NFS_SUPER_MAGIC, SMB_SUPER_MAGIC, CIFS_SUPER_MAGIC,
+                                                            SMB2_SUPER_MAGIC, CEPH_SUPER_MAGIC};
+        for (const auto type : remote_types)
+        {
+            CAPTURE(type);
+            selected.type = type;
+            CHECK(load_session(fixture.root).has_value());
+            CHECK(load_lap(session, "HAM", 3).has_value());
+            check_error(load_trace(session, "HAM", 3), ErrorCode::UnsafePath);
+        }
+        for (const auto type : {V9FS_MAGIC, FUSE_SUPER_MAGIC, 0x12345678})
+        {
+            CAPTURE(type);
+            selected.type = type;
+            CHECK(load_trace(session, "HAM", 3).has_value());
+        }
+    }
+#endif
+
     TEST_CASE("unknown and malformed selection never forms a valid file request")
     {
         RaceFixture fixture;
@@ -421,7 +632,7 @@ TEST_SUITE("loader")
         const auto session = fixture.session();
         fixture.write("HAM/3_tel.json", R"({
             "tel":{"time":[0,0.25,0.5],"distance":[0,1,2],"speed":[1e309,-1E+309,250],
-                   "throttle":[80,60,20],"brake":[1,0,1]},
+                   "throttle":[80,60,20],"brake":[1.0,0.0,1e0]},
             "note":"An escaped quote: \" then 1e309"
         })");
         const auto measured = load_trace(session, "HAM", 3);
@@ -476,6 +687,35 @@ TEST_SUITE("loader")
             CHECK_FALSE(trace->samples.front().brake_active.has_value());
             CHECK(trace->samples.front().speed_kmh == std::optional{310.0});
             CHECK(has_diagnostic(trace->diagnostics, DiagnosticCode::InvalidBrake, 3));
+        }
+    }
+
+    TEST_CASE("F08 brake validates the exact decimal state and preserves independent metrics")
+    {
+        RaceFixture fixture;
+        const auto session = fixture.session();
+        for (const auto& [token, expected] : {std::pair{"1.0000000000000001", std::optional<bool>{}},
+                                              {"0.99999999999999999", {}},
+                                              {"-1e-999", {}},
+                                              {"1e-999", {}},
+                                              {"100.000e-2", true},
+                                              {"0.01E+2", true},
+                                              {"1e-000", true},
+                                              {"-0.000e999", false}})
+        {
+            CAPTURE(std::string_view(token));
+            fixture.write("HAM/3_tel.json",
+                          R"({"tel":{"time":[0,0.25],"distance":[0,1],"speed":[300,310],"throttle":[70,80],"brake":[)" +
+                              std::string(token) + ",0]}}");
+            const auto measured = load_trace(session, "HAM", 3);
+            REQUIRE(measured.has_value());
+            CHECK(measured->samples.front().brake_active == expected);
+            CHECK(has_diagnostic(measured->diagnostics, DiagnosticCode::InvalidBrake, 3) == !expected.has_value());
+            const auto metrics = analyze_lap(nullptr, &*measured);
+            REQUIRE(metrics.has_value());
+            CHECK(metrics->peak_speed_kmh == std::optional{310.0});
+            CHECK(metrics->weighted_throttle_percent == std::optional{70.0});
+            CHECK(metrics->brake_active_fraction == expected.transform([](bool brake) { return brake ? 1.0 : 0.0; }));
         }
     }
 }

@@ -1,22 +1,40 @@
 #include "Telemetry.hpp"
 
+#define JSON_DIAGNOSTIC_POSITIONS 1
 #include "json.hpp"
 
 #include <algorithm>
+#include <charconv>
 #include <cmath>
 #include <cstdint>
 #include <fstream>
 #include <limits>
+#include <set>
 #include <utility>
 
 #ifdef _WIN32
 #define NOMINMAX
 #define WIN32_LEAN_AND_MEAN
 #include <windows.h>
+#elif defined(__linux__)
+#include <linux/magic.h>
+#include <sys/vfs.h>
 #endif
 
 namespace f1_pulse::telemetry
 {
+#ifdef _WIN32
+namespace detail
+{
+auto windows_namespace_path(std::wstring_view path) -> bool
+{
+    constexpr std::wstring_view separators = L"\\/";
+    return path.size() >= 2 && separators.find(path[0]) != separators.npos &&
+           separators.find(path[1]) != separators.npos;
+}
+} // namespace detail
+#endif
+
 namespace
 {
 namespace fs = std::filesystem;
@@ -48,12 +66,53 @@ auto valid_driver_code(std::string_view code) -> bool
            code != "CON" && code != "PRN" && code != "AUX" && code != "NUL";
 }
 
+#ifdef _WIN32
+auto local_windows_drive(const fs::path& path) -> bool
+{
+    const auto drive = path.root_name();
+    const auto& name = drive.native();
+    if (name.size() != 2 || name[1] != L':' || !path.has_root_directory() ||
+        !((name[0] >= L'A' && name[0] <= L'Z') || (name[0] >= L'a' && name[0] <= L'z')))
+    {
+        return false;
+    }
+    const auto type = GetDriveTypeW(path.root_path().c_str());
+    return type == DRIVE_FIXED || type == DRIVE_REMOVABLE || type == DRIVE_CDROM || type == DRIVE_RAMDISK;
+}
+
+auto windows_root_has_plain_directories(const fs::path& absolute) -> bool
+{
+    auto path = absolute.root_path();
+    for (const auto& component : absolute.relative_path())
+    {
+        if (component.empty())
+        {
+            continue;
+        }
+        path /= component;
+        const auto attributes = GetFileAttributesW(path.c_str());
+        if (attributes == INVALID_FILE_ATTRIBUTES || (attributes & FILE_ATTRIBUTE_DIRECTORY) == 0 ||
+            (attributes & FILE_ATTRIBUTE_REPARSE_POINT) != 0)
+        {
+            return false;
+        }
+    }
+    return true;
+}
+#endif
+
 auto resolve_root(const fs::path& requested) -> Result<fs::path>
 {
     if (requested.empty())
     {
         return failure(ErrorCode::InvalidRoot);
     }
+#ifdef _WIN32
+    if (detail::windows_namespace_path(requested.native()))
+    {
+        return failure(ErrorCode::InvalidRoot);
+    }
+#endif
     std::error_code error;
     const auto absolute = fs::absolute(requested, error);
     if (error)
@@ -61,7 +120,7 @@ auto resolve_root(const fs::path& requested) -> Result<fs::path>
         return failure(ErrorCode::InvalidRoot);
     }
 #ifdef _WIN32
-    if (GetDriveTypeW(absolute.root_path().c_str()) == DRIVE_REMOTE)
+    if (!local_windows_drive(absolute) || !windows_root_has_plain_directories(absolute))
     {
         return failure(ErrorCode::InvalidRoot);
     }
@@ -72,7 +131,7 @@ auto resolve_root(const fs::path& requested) -> Result<fs::path>
         return failure(ErrorCode::InvalidRoot);
     }
 #ifdef _WIN32
-    if (GetDriveTypeW(root.root_path().c_str()) == DRIVE_REMOTE)
+    if (!local_windows_drive(root))
     {
         return failure(ErrorCode::InvalidRoot);
     }
@@ -137,13 +196,33 @@ auto checked_file(const fs::path& root, const fs::path& file) -> Result<fs::path
     return resolved;
 }
 
+#ifdef __linux__
+auto known_network_filesystem(unsigned long type) -> bool
+{
+    switch (type)
+    {
+    case NFS_SUPER_MAGIC:
+    case SMB_SUPER_MAGIC:
+    case CIFS_SUPER_MAGIC:
+    case SMB2_SUPER_MAGIC:
+    case CEPH_SUPER_MAGIC:
+    case CODA_SUPER_MAGIC:
+    case AFS_SUPER_MAGIC:
+    case AFS_FS_MAGIC:
+        return true;
+    default:
+        return false;
+    }
+}
+#endif
+
 enum class NumberOverflow
 {
     Reject,
-    MarkInvalidSample,
+    MarkInvalidCell,
 };
 
-auto parse_trace_with_overflow(std::string_view bytes) -> std::optional<Json>
+auto normalize_overflow(std::string_view bytes) -> std::optional<std::string>
 {
     // The pinned nlohmann DOM parser stops on overflow. Its lexer still recognizes the entire number token.
     auto input = nlohmann::detail::input_adapter(bytes.begin(), bytes.end());
@@ -151,7 +230,7 @@ auto parse_trace_with_overflow(std::string_view bytes) -> std::optional<Json>
     using Token = Lexer::token_type;
     Lexer lexer(std::move(input));
     auto normalized = std::string(bytes);
-    constexpr auto null_token = "null"sv;
+    constexpr auto invalid_cell = "[]"sv;
     for (auto token = lexer.scan(); token != Token::end_of_input; token = lexer.scan())
     {
         if (token == Token::parse_error)
@@ -164,7 +243,7 @@ auto parse_trace_with_overflow(std::string_view bytes) -> std::optional<Json>
         }
         const std::string_view number = lexer.get_string();
         const auto end = lexer.get_position().chars_read_total;
-        if (number.size() < null_token.size() || end < number.size() || end > bytes.size())
+        if (number.size() < invalid_cell.size() || end < number.size() || end > bytes.size())
         {
             return std::nullopt;
         }
@@ -173,28 +252,97 @@ auto parse_trace_with_overflow(std::string_view bytes) -> std::optional<Json>
         {
             return std::nullopt;
         }
-        // Preserve offsets and token boundaries. Normal channel validation treats null as invalid.
+        // An empty array is invalid in scalar cells, distinct from explicit missing values.
+        // Keep the original offsets for subsequent validation of the untouched tokens.
         auto* destination = normalized.data() + start;
-        std::ranges::copy(null_token, destination);
-        std::fill(destination + null_token.size(), destination + number.size(), ' ');
+        std::ranges::copy(invalid_cell, destination);
+        std::fill(destination + invalid_cell.size(), destination + number.size(), ' ');
     }
-
-    auto json = Json::parse(normalized, nullptr, false);
-    if (json.is_discarded())
-    {
-        return std::nullopt;
-    }
-    return json;
+    return normalized;
 }
 
+struct DuplicateMember
+{
+    std::string name;
+};
+
+auto parse_unique_members(std::string_view bytes) -> Json
+{
+    std::vector<std::set<std::string>> objects;
+    const auto callback = [&](int, Json::parse_event_t event, Json& value)
+    {
+        switch (event)
+        {
+        case Json::parse_event_t::object_start:
+            objects.emplace_back();
+            break;
+        case Json::parse_event_t::object_end:
+            objects.pop_back();
+            break;
+        case Json::parse_event_t::key:
+        {
+            const auto& key = value.get_ref<const std::string&>();
+            if (!objects.back().insert(key).second)
+            {
+                throw DuplicateMember{key};
+            }
+            break;
+        }
+        default:
+            break;
+        }
+        return true;
+    };
+    return Json::parse(bytes, callback);
+}
+
+auto parse_json(std::string_view bytes, NumberOverflow overflow) -> Json
+{
+    try
+    {
+        return parse_unique_members(bytes);
+    }
+    catch (const Json::out_of_range& error)
+    {
+        constexpr int number_overflow_error = 406;
+        if (overflow == NumberOverflow::MarkInvalidCell && error.id == number_overflow_error)
+        {
+            if (const auto normalized = normalize_overflow(bytes))
+            {
+                return parse_unique_members(*normalized);
+            }
+        }
+        throw;
+    }
+}
+
+struct JsonDocument
+{
+    Json value;
+    std::string bytes;
+};
+
 auto read_json(const fs::path& root, const fs::path& file, std::uintmax_t limit,
-               NumberOverflow overflow = NumberOverflow::Reject) -> Result<Json>
+               NumberOverflow overflow = NumberOverflow::Reject) -> Result<JsonDocument>
 {
     auto resolved = checked_file(root, file);
     if (!resolved)
     {
         return std::unexpected(std::move(resolved.error()));
     }
+#ifdef __linux__
+    // Check the selected file's own mount. This does not classify all FUSE/9p mounts
+    // or prevent network I/O during path resolution and filesystem metadata queries.
+    struct statfs filesystem_info{};
+    if (::statfs(resolved->c_str(), &filesystem_info) != 0)
+    {
+        return failure(ErrorCode::UnreadableFile, file);
+    }
+    if (known_network_filesystem(static_cast<unsigned long>(filesystem_info.f_type)))
+    {
+        return failure(ErrorCode::UnsafePath, file);
+    }
+#endif
     std::error_code error;
     const auto size = fs::file_size(*resolved, error);
     if (error)
@@ -231,18 +379,15 @@ auto read_json(const fs::path& root, const fs::path& file, std::uintmax_t limit,
     }
     try
     {
-        return Json::parse(bytes);
+        auto json = parse_json(bytes, overflow);
+        return JsonDocument{std::move(json), std::move(bytes)};
     }
-    catch (const Json::exception& error)
+    catch (const DuplicateMember& duplicate)
     {
-        constexpr int number_overflow_error = 406;
-        if (overflow == NumberOverflow::MarkInvalidSample && error.id == number_overflow_error)
-        {
-            if (auto json = parse_trace_with_overflow(bytes))
-            {
-                return std::move(*json);
-            }
-        }
+        return failure(ErrorCode::DuplicateKey, file, {}, duplicate.name);
+    }
+    catch (const Json::exception&)
+    {
         return failure(ErrorCode::InvalidJson, file);
     }
 }
@@ -286,9 +431,83 @@ auto finite_number(const Json& value) -> std::optional<double>
     return std::isfinite(number) ? std::optional{number} : std::nullopt;
 }
 
+auto exact_brake_state(const Json& value, std::string_view bytes) -> std::optional<bool>
+{
+    const auto rounded = finite_number(value);
+    if (!rounded || (*rounded != 0 && *rounded != 1))
+    {
+        return std::nullopt;
+    }
+    if (value.is_number_integer())
+    {
+        return *rounded == 1;
+    }
+
+    const auto start = value.start_pos();
+    const auto end = value.end_pos();
+    if (start >= end || end > bytes.size())
+    {
+        return std::nullopt;
+    }
+    // The JSON parser has already validated the syntax. Check the mantissa and
+    // the decimal position of its only nonzero digit before accepting the state.
+    const auto token = bytes.substr(start, end - start);
+    const auto exponent_mark = token.find_first_of("eE");
+    const auto mantissa = token.substr(0, exponent_mark);
+    constexpr auto nonzero_digits = "123456789"sv;
+    const auto nonzero = mantissa.find_first_of(nonzero_digits);
+    if (*rounded == 0)
+    {
+        return nonzero == mantissa.npos ? std::optional{false} : std::nullopt;
+    }
+    if (nonzero == mantissa.npos || mantissa[nonzero] != '1' ||
+        mantissa.find_first_of(nonzero_digits, nonzero + 1) != mantissa.npos)
+    {
+        return std::nullopt;
+    }
+    int exponent = 0;
+    if (exponent_mark != token.npos)
+    {
+        auto digits = token.substr(exponent_mark + 1);
+        if (digits.starts_with('+'))
+        {
+            digits.remove_prefix(1);
+        }
+        const auto last = digits.data() + digits.size();
+        const auto [end_digits, error] = std::from_chars(digits.data(), last, exponent);
+        if (error != std::errc{} || end_digits != last)
+        {
+            return std::nullopt;
+        }
+    }
+    const auto decimal = mantissa.find('.');
+    const auto whole_digits = decimal == mantissa.npos ? mantissa.size() : decimal;
+    const auto significant_index = nonzero > whole_digits ? nonzero - 1 : nonzero;
+    const auto required_exponent = static_cast<int>(significant_index) - static_cast<int>(whole_digits) + 1;
+    return exponent == required_exponent ? std::optional{true} : std::nullopt;
+}
+
 auto explicitly_missing(const Json& value) -> bool
 {
     return value.is_null() || (value.is_string() && value == "None");
+}
+
+auto valid_session_timestamp(std::string_view date) -> bool
+{
+    // The supported recording is for this date and stores a zone-free clock time.
+    if (!date.starts_with("2024-07-07T") || date.size() < 19 || date[13] != ':' || date[16] != ':')
+    {
+        return false;
+    }
+    const auto is_digit = [](char digit) { return digit >= '0' && digit <= '9'; };
+    const auto in_range = [&](std::size_t start, int max)
+    {
+        const auto two_digits = date.substr(start, 2);
+        return std::ranges::all_of(two_digits, is_digit) && (two_digits[0] - '0') * 10 + (two_digits[1] - '0') <= max;
+    };
+    return in_range(11, 23) && in_range(14, 59) && in_range(17, 59) &&
+           (date.size() == 19 ||
+            (date[19] == '.' && date.size() > 20 && std::ranges::all_of(date.substr(20), is_digit)));
 }
 
 auto load_source(fs::path root) -> Result<RaceSource>
@@ -298,8 +517,8 @@ auto load_source(fs::path root) -> Result<RaceSource>
     {
         return std::unexpected(json.error());
     }
-    const auto* date = string_value(member(*json, "t0_date"));
-    const auto* session = member(*json, "session_info");
+    const auto* date = string_value(member(json->value, "t0_date"));
+    const auto* session = member(json->value, "session_info");
     const auto* type = session ? string_value(member(*session, "Type")) : nullptr;
     const auto* name = session ? string_value(member(*session, "Name")) : nullptr;
     const auto* meeting = session ? member(*session, "Meeting") : nullptr;
@@ -308,13 +527,16 @@ auto load_source(fs::path root) -> Result<RaceSource>
     {
         return failure(ErrorCode::InvalidSchema, session_info_file);
     }
-    if (*event != RaceSource::event || *type != RaceSource::session || *name != RaceSource::session ||
-        !date->starts_with("2024-07-07T"))
+    if (*event != RaceSource::event || *type != RaceSource::session || *name != RaceSource::session)
     {
         return failure(ErrorCode::UnsupportedSession, session_info_file);
     }
+    if (!valid_session_timestamp(*date))
+    {
+        return failure(ErrorCode::UnsupportedSession, session_info_file, {}, "t0_date");
+    }
     std::optional<int> expected_laps;
-    if (const auto* count = member(*json, "total_laps"))
+    if (const auto* count = member(json->value, "total_laps"))
     {
         expected_laps = positive_int(count);
         if (!expected_laps)
@@ -334,7 +556,7 @@ auto load_drivers(const fs::path& root) -> Result<DriverIndex>
     {
         return std::unexpected(json.error());
     }
-    const auto* drivers = member(*json, "drivers");
+    const auto* drivers = member(json->value, "drivers");
     if (!drivers || !drivers->is_array() || drivers->empty())
     {
         return failure(ErrorCode::InvalidSchema, drivers_file, {}, "drivers");
@@ -471,7 +693,7 @@ auto load_session_timing(const fs::path& root, const DriverIndex& drivers) -> Re
     {
         return std::unexpected(json.error());
     }
-    const auto columns = checked_columns(*json, timing_fields, 6, file, ErrorCode::TooManyRows);
+    const auto columns = checked_columns(json->value, timing_fields, 6, file, ErrorCode::TooManyRows);
     if (!columns)
     {
         return std::unexpected(columns.error());
@@ -502,15 +724,15 @@ auto load_session_timing(const fs::path& root, const DriverIndex& drivers) -> Re
     return timing;
 }
 
-auto load_driver_timing(const RaceSource& source, const fs::path& file, const LapKey& selected)
-    -> Result<std::map<LapKey, Result<TimingRow>>>
+auto load_driver_timing(Lap& lap) -> Result<std::map<LapKey, Result<TimingRow>>>
 {
-    const auto json = read_json(source.root, file, lap_file_limit);
+    const auto& file = lap.driver_table;
+    const auto json = read_json(lap.source.root, file, lap_file_limit, NumberOverflow::MarkInvalidCell);
     if (!json)
     {
         return std::unexpected(json.error());
     }
-    const auto columns = checked_columns(*json, timing_fields, 6, file, ErrorCode::TooManyRows);
+    const auto columns = checked_columns(json->value, timing_fields, 6, file, ErrorCode::TooManyRows);
     if (!columns)
     {
         return std::unexpected(columns.error());
@@ -522,12 +744,13 @@ auto load_driver_timing(const RaceSource& source, const fs::path& file, const La
         const auto lap_number = positive_int(&(*(*columns)[1])[i]);
         if (!lap_number)
         {
-            return failure(ErrorCode::InvalidSchema, file, {}, "lap");
+            lap.diagnostics.push_back({DiagnosticCode::InvalidDriverRow, std::nullopt, file, "lap", i});
+            continue;
         }
         // The table's driver and a valid lap number identify where to report a bad driver cell.
-        const LapKey scoped_key{selected.driver_code, *lap_number};
+        const LapKey scoped_key{lap.key.driver_code, *lap_number};
         const auto* driver = string_value(&(*(*columns)[0])[i]);
-        auto row = driver && *driver == selected.driver_code
+        auto row = driver && *driver == lap.key.driver_code
                        ? timing_row(*columns, i, file, scoped_key)
                        : failure(ErrorCode::InvalidSchema, file, scoped_key, "drv");
         if (const auto [iter, inserted] = rows.try_emplace(scoped_key, std::move(row)); !inserted)
@@ -588,12 +811,12 @@ auto reconcile(const TimingRow& shared, const TimingRow& local, const LapKey& ke
 
 auto read_trace(const RaceSource& source, const LapKey& key, const fs::path& file) -> Result<TelemetryTrace>
 {
-    const auto json = read_json(source.root, file, lap_file_limit, NumberOverflow::MarkInvalidSample);
+    const auto json = read_json(source.root, file, lap_file_limit, NumberOverflow::MarkInvalidCell);
     if (!json)
     {
         return std::unexpected(json.error());
     }
-    const auto* tel = member(*json, "tel");
+    const auto* tel = member(json->value, "tel");
     if (!tel)
     {
         return failure(ErrorCode::InvalidSchema, file, key, "tel");
@@ -627,14 +850,8 @@ auto read_trace(const RaceSource& source, const LapKey& key, const fs::path& fil
         {
             invalid[channel] |= !numeric[channel]->has_value();
         }
-        if (const auto brake = finite_number((*(*columns)[4])[i]); brake && (*brake == 0 || *brake == 1))
-        {
-            sample.brake_active = *brake == 1;
-        }
-        else
-        {
-            invalid[4] = true;
-        }
+        sample.brake_active = exact_brake_state((*(*columns)[4])[i], json->bytes);
+        invalid[4] |= !sample.brake_active.has_value();
         trace.samples.push_back(sample);
     }
     for (std::size_t channel = 0; channel < invalid.size(); ++channel)
@@ -695,14 +912,14 @@ auto load_lap(const Session& session, std::string_view driver_code, int lap_numb
         return std::unexpected(key.error());
     }
     const auto file = fs::path(key->driver_code) / "laptimes.json";
-    auto rows = load_driver_timing(session.m_source, file, *key);
+    Lap lap{session.m_source, *key, {}, false, session_table_file, file, {}};
+    auto rows = load_driver_timing(lap);
     if (!rows)
     {
         rows.error().lap = *key;
         return std::unexpected(std::move(rows.error()));
     }
 
-    Lap lap{session.m_source, *key, {}, false, session_table_file, file, {}};
     const auto& shared = session.m_timing;
     for (auto row = shared.lower_bound(LapKey{key->driver_code, 1});
          row != shared.end() && row->first.driver_code == key->driver_code; ++row)

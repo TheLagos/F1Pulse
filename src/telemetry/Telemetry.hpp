@@ -113,9 +113,11 @@ enum class DiagnosticCode
 struct Diagnostic
 {
     DiagnosticCode code;
-    LapKey lap;
+    std::optional<LapKey> lap;
     std::filesystem::path file;
     std::string field;
+    // Zero-based source table index for a row without a valid lap key.
+    std::optional<std::size_t> source_row_index{};
 };
 
 struct Lap

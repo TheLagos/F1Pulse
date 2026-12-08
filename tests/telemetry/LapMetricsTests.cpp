@@ -271,6 +271,23 @@ TEST_SUITE("metrics")
         CHECK(mismatch.error().code == ErrorCode::MismatchedInputs);
     }
 
+    TEST_CASE("F09 equal keys and paths cannot join conflicting source provenance")
+    {
+        const auto timed = lap();
+        auto measured = trace({sample(0, 70, false)});
+        SUBCASE("different source date text")
+        {
+            measured.source.date_text = "2024-07-07T13:05:00.000000";
+        }
+        SUBCASE("different recorded session lap count")
+        {
+            measured.source.expected_laps = 53;
+        }
+        const auto combined = analyze_lap(&timed, &measured);
+        REQUIRE_FALSE(combined.has_value());
+        CHECK(combined.error().code == ErrorCode::MismatchedInputs);
+    }
+
     TEST_CASE("comparison emits all seven signed A-minus-B deltas with owned provenance")
     {
         const auto a_lap = lap();

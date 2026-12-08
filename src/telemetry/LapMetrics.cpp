@@ -260,7 +260,12 @@ auto analyze_lap(const Lap* lap, const TelemetryTrace* trace) -> Result<LapMetri
     {
         return std::unexpected(TelemetryError{ErrorCode::NoLapData, {}, {}, {}});
     }
-    if (lap && trace && (lap->source.root != trace->source.root || lap->key != trace->key))
+    if (lap && trace &&
+        (lap->source.root != trace->source.root || lap->key != trace->key ||
+         (!lap->source.date_text.empty() && !trace->source.date_text.empty() &&
+          lap->source.date_text != trace->source.date_text) ||
+         (lap->source.expected_laps && trace->source.expected_laps &&
+          lap->source.expected_laps != trace->source.expected_laps)))
     {
         return std::unexpected(TelemetryError{ErrorCode::MismatchedInputs, trace->file, trace->key, {}});
     }
