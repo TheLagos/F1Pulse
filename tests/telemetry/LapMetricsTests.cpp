@@ -93,6 +93,23 @@ TEST_SUITE("metrics")
         CHECK(has_diagnostic(summary, DiagnosticCode::InsufficientCoverage));
     }
 
+    TEST_CASE("decimal timestamps at the half-second threshold keep both weighted metrics")
+    {
+        const auto at_threshold = summarize(trace({sample(0.564, 70, true), sample(1.064, 20, false)}));
+        CHECK(at_threshold.coverage.excluded_intervals == std::optional<std::size_t>{0});
+        check_value(at_threshold.coverage.fraction, 1);
+        check_value(at_threshold.weighted_throttle_percent, 70);
+        check_value(at_threshold.brake_active_fraction, 1);
+        CHECK_FALSE(has_diagnostic(at_threshold, DiagnosticCode::SamplingGap));
+
+        const auto over_threshold = summarize(trace({sample(0.564, 70, true), sample(1.064001, 20, false)}));
+        CHECK(over_threshold.coverage.excluded_intervals == std::optional<std::size_t>{1});
+        check_value(over_threshold.coverage.fraction, 0);
+        CHECK_FALSE(over_threshold.weighted_throttle_percent.has_value());
+        CHECK_FALSE(over_threshold.brake_active_fraction.has_value());
+        CHECK(has_diagnostic(over_threshold, DiagnosticCode::SamplingGap));
+    }
+
     TEST_CASE("a single valid sample still yields peak speed")
     {
         const auto summary = summarize(trace({sample(0, 100, true, 301)}));
@@ -217,6 +234,21 @@ TEST_SUITE("metrics")
         CHECK(timing_only->driver_table == timed.driver_table);
         CHECK_FALSE(timing_only->trace_file.has_value());
         CHECK_FALSE(timing_only->peak_speed_kmh.has_value());
+    }
+
+    TEST_CASE("a span exactly one millisecond from the recorded duration is within tolerance")
+    {
+        const auto timed = lap();
+        for (const auto& [span, mismatch] :
+             {std::pair{90.001, false}, {89.999, false}, {90.001001, true}, {89.998999, true}})
+        {
+            CAPTURE(span);
+            const auto measured = trace({sample(0, 70, false), sample(span, 70, false)});
+            const auto summary = analyze_lap(&timed, &measured);
+            REQUIRE(summary.has_value());
+            check_value(summary->trace_minus_lap_seconds, span - 90);
+            CHECK(has_diagnostic(*summary, DiagnosticCode::TraceDurationMismatch) == mismatch);
+        }
     }
 
     TEST_CASE("analysis reports which inputs are missing or mismatched")

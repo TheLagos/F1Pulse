@@ -9,7 +9,14 @@ namespace
 {
 constexpr double gap_threshold_seconds = 0.5;
 constexpr double span_tolerance_seconds = 0.001;
+// Allow for binary rounding of the archive's millisecond timestamps.
+constexpr double time_roundoff_seconds = 1e-12;
 constexpr std::array sector_fields{"s1", "s2", "s3"};
+
+auto exceeds_time_threshold(double seconds, double threshold) -> bool
+{
+    return seconds > threshold + time_roundoff_seconds;
+}
 
 auto finite(std::optional<double> value) -> bool
 {
@@ -145,7 +152,7 @@ auto sum_intervals(const std::vector<TelemetrySample>& samples, ValidChannels ch
         }
         totals.observed_seconds += dt;
         totals.max_dt_seconds = std::max(totals.max_dt_seconds, dt);
-        if (dt > gap_threshold_seconds)
+        if (exceeds_time_threshold(dt, gap_threshold_seconds))
         {
             ++totals.excluded;
             continue;
@@ -273,8 +280,8 @@ auto analyze_lap(const Lap* lap, const TelemetryTrace* trace) -> Result<LapMetri
         if (metrics.coverage.sample_count >= 2)
         {
             metrics.trace_minus_lap_seconds = delta(metrics.coverage.observed_seconds, metrics.timing.lap_seconds);
-            span_mismatch =
-                metrics.trace_minus_lap_seconds && std::abs(*metrics.trace_minus_lap_seconds) > span_tolerance_seconds;
+            span_mismatch = metrics.trace_minus_lap_seconds &&
+                            exceeds_time_threshold(std::abs(*metrics.trace_minus_lap_seconds), span_tolerance_seconds);
             if (span_mismatch)
             {
                 trace_diagnostic(metrics, *trace, DiagnosticCode::TraceDurationMismatch, "time");

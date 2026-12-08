@@ -252,6 +252,32 @@ TEST_SUITE("loader")
         CHECK(sibling->consistent_join);
     }
 
+    TEST_CASE("a malformed driver cell invalidates only the lap identified by its row")
+    {
+        RaceFixture fixture;
+        const auto session = fixture.session();
+        fixture.write("HAM/laptimes.json",
+                      R"({"drv":[false,"HAM"],"lap":[3,4],"time":[90,91],"s1":[29,30],"s2":[36,36],"s3":[25,25],
+                          "del":[false,false],"pin":["None","None"],"pout":[null,null]})");
+        const auto is_bad_row = [](const Diagnostic& diagnostic)
+        {
+            return diagnostic.code == DiagnosticCode::InvalidDriverRow && diagnostic.lap == LapKey{"HAM", 3} &&
+                   diagnostic.file == fs::path("HAM/laptimes.json") && diagnostic.field == "drv";
+        };
+
+        const auto sibling = load_lap(session, "HAM", 4);
+        REQUIRE(sibling.has_value());
+        CHECK(sibling->consistent_join);
+        CHECK(sibling->timing.lap_seconds == std::optional{91.0});
+        CHECK(std::ranges::any_of(sibling->diagnostics, is_bad_row));
+
+        const auto malformed = load_lap(session, "HAM", 3);
+        REQUIRE(malformed.has_value());
+        CHECK_FALSE(malformed->consistent_join);
+        CHECK_FALSE(malformed->timing.lap_seconds.has_value());
+        CHECK(std::ranges::any_of(malformed->diagnostics, is_bad_row));
+    }
+
     TEST_CASE("unknown and malformed selection never forms a valid file request")
     {
         RaceFixture fixture;
@@ -387,6 +413,37 @@ TEST_SUITE("loader")
         CHECK_FALSE(trace->samples.front().speed_kmh.has_value());
         CHECK(trace->samples.front().brake_active == std::optional{true});
         CHECK(has_diagnostic(trace->diagnostics, DiagnosticCode::InvalidSpeed, 3));
+    }
+
+    TEST_CASE("out of range speed literals leave throttle and brake metrics available")
+    {
+        RaceFixture fixture;
+        const auto session = fixture.session();
+        fixture.write("HAM/3_tel.json", R"({
+            "tel":{"time":[0,0.25,0.5],"distance":[0,1,2],"speed":[1e309,-1E+309,250],
+                   "throttle":[80,60,20],"brake":[1,0,1]},
+            "note":"An escaped quote: \" then 1e309"
+        })");
+        const auto measured = load_trace(session, "HAM", 3);
+        REQUIRE(measured.has_value());
+        REQUIRE(measured->samples.size() == 3);
+        CHECK_FALSE(measured->samples[0].speed_kmh.has_value());
+        CHECK_FALSE(measured->samples[1].speed_kmh.has_value());
+        CHECK(measured->samples[2].speed_kmh == std::optional{250.0});
+        CHECK(has_diagnostic(measured->diagnostics, DiagnosticCode::InvalidSpeed, 3));
+
+        const auto metrics = analyze_lap(nullptr, &*measured);
+        REQUIRE(metrics.has_value());
+        CHECK_FALSE(metrics->peak_speed_kmh.has_value());
+        CHECK(metrics->weighted_throttle_percent == std::optional{70.0});
+        CHECK(metrics->brake_active_fraction == std::optional{0.5});
+        CHECK(metrics->coverage.fraction == std::optional{1.0});
+
+        for (const auto malformed : {"1e309.1", "1e309 250"})
+        {
+            fixture.write("HAM/3_tel.json", trace_json("1", malformed));
+            check_error(load_trace(session, "HAM", 3), ErrorCode::InvalidJson);
+        }
     }
 
     TEST_CASE("literal NUL cannot terminate a JSON document before malformed trailing bytes")

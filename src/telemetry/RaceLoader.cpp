@@ -137,7 +137,58 @@ auto checked_file(const fs::path& root, const fs::path& file) -> Result<fs::path
     return resolved;
 }
 
-auto read_json(const fs::path& root, const fs::path& file, std::uintmax_t limit) -> Result<Json>
+enum class NumberOverflow
+{
+    Reject,
+    MarkInvalidSample,
+};
+
+auto parse_trace_with_overflow(std::string_view bytes) -> std::optional<Json>
+{
+    // The pinned nlohmann DOM parser stops on overflow. Its lexer still recognizes the entire number token.
+    auto input = nlohmann::detail::input_adapter(bytes.begin(), bytes.end());
+    using Lexer = nlohmann::detail::lexer<Json, decltype(input)>;
+    using Token = Lexer::token_type;
+    Lexer lexer(std::move(input));
+    auto normalized = std::string(bytes);
+    constexpr auto null_token = "null"sv;
+    for (auto token = lexer.scan(); token != Token::end_of_input; token = lexer.scan())
+    {
+        if (token == Token::parse_error)
+        {
+            return std::nullopt;
+        }
+        if (token != Token::value_float || std::isfinite(lexer.get_number_float()))
+        {
+            continue;
+        }
+        const std::string_view number = lexer.get_string();
+        const auto end = lexer.get_position().chars_read_total;
+        if (number.size() < null_token.size() || end < number.size() || end > bytes.size())
+        {
+            return std::nullopt;
+        }
+        const auto start = end - number.size();
+        if (bytes.substr(start, number.size()) != number)
+        {
+            return std::nullopt;
+        }
+        // Preserve offsets and token boundaries. Normal channel validation treats null as invalid.
+        auto* destination = normalized.data() + start;
+        std::ranges::copy(null_token, destination);
+        std::fill(destination + null_token.size(), destination + number.size(), ' ');
+    }
+
+    auto json = Json::parse(normalized, nullptr, false);
+    if (json.is_discarded())
+    {
+        return std::nullopt;
+    }
+    return json;
+}
+
+auto read_json(const fs::path& root, const fs::path& file, std::uintmax_t limit,
+               NumberOverflow overflow = NumberOverflow::Reject) -> Result<Json>
 {
     auto resolved = checked_file(root, file);
     if (!resolved)
@@ -182,8 +233,16 @@ auto read_json(const fs::path& root, const fs::path& file, std::uintmax_t limit)
     {
         return Json::parse(bytes);
     }
-    catch (const Json::exception&)
+    catch (const Json::exception& error)
     {
+        constexpr int number_overflow_error = 406;
+        if (overflow == NumberOverflow::MarkInvalidSample && error.id == number_overflow_error)
+        {
+            if (auto json = parse_trace_with_overflow(bytes))
+            {
+                return std::move(*json);
+            }
+        }
         return failure(ErrorCode::InvalidJson, file);
     }
 }
@@ -460,13 +519,15 @@ auto load_driver_timing(const RaceSource& source, const fs::path& file, const La
     std::map<LapKey, Result<TimingRow>> rows;
     for (std::size_t i = 0; i < columns->front()->size(); ++i)
     {
-        const auto key = row_key(*columns, i, file);
-        if (!key)
+        const auto lap_number = positive_int(&(*(*columns)[1])[i]);
+        if (!lap_number)
         {
-            return std::unexpected(key.error());
+            return failure(ErrorCode::InvalidSchema, file, {}, "lap");
         }
-        const LapKey scoped_key{selected.driver_code, key->lap_number};
-        auto row = key->driver_code == selected.driver_code
+        // The table's driver and a valid lap number identify where to report a bad driver cell.
+        const LapKey scoped_key{selected.driver_code, *lap_number};
+        const auto* driver = string_value(&(*(*columns)[0])[i]);
+        auto row = driver && *driver == selected.driver_code
                        ? timing_row(*columns, i, file, scoped_key)
                        : failure(ErrorCode::InvalidSchema, file, scoped_key, "drv");
         if (const auto [iter, inserted] = rows.try_emplace(scoped_key, std::move(row)); !inserted)
@@ -527,7 +588,7 @@ auto reconcile(const TimingRow& shared, const TimingRow& local, const LapKey& ke
 
 auto read_trace(const RaceSource& source, const LapKey& key, const fs::path& file) -> Result<TelemetryTrace>
 {
-    const auto json = read_json(source.root, file, lap_file_limit);
+    const auto json = read_json(source.root, file, lap_file_limit, NumberOverflow::MarkInvalidSample);
     if (!json)
     {
         return std::unexpected(json.error());
