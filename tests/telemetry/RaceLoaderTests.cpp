@@ -1,0 +1,414 @@
+#include "telemetry/Telemetry.hpp"
+
+#include "doctest.h"
+
+#include <algorithm>
+#include <chrono>
+#include <fstream>
+#include <random>
+
+namespace f1_pulse::telemetry::test
+{
+namespace
+{
+namespace fs = std::filesystem;
+
+constexpr std::string_view session_info = R"({
+    "t0_date":"2024-07-07T13:04:57.029000","total_laps":52,
+    "session_info":{"Meeting":{"Name":"British Grand Prix"},"Type":"Race","Name":"Race"}
+})";
+
+constexpr std::string_view drivers = R"({"drivers":[{"driver":"HAM","dn":"044","fn":"Lewis"},{"driver":"VER"}]})";
+
+constexpr std::string_view session_timing = R"({
+    "drv":["HAM","HAM","VER"],"lap":[3,4,3],"time":[90,91,92],
+    "s1":[29,30,31],"s2":[36,36,36],"s3":[25,25,25],
+    "del":[false,false,false],"pin":["None","None","None"],"pout":[null,null,null]
+})";
+
+constexpr std::string_view ham_timing = R"({
+    "drv":["HAM","HAM"],"lap":[4,3],"time":[91,90],
+    "s1":[30,29],"s2":[36,36],"s3":[25,25],
+    "del":[false,false],"pin":["None","None"],"pout":[null,null]
+})";
+
+constexpr std::string_view ver_timing = R"({
+    "drv":["VER"],"lap":[3],"time":[92],"s1":[31],"s2":[36],"s3":[25],
+    "del":[false],"pin":["None"],"pout":[null]
+})";
+
+auto trace_json(std::string_view brake = "0", std::string_view speed = "310") -> std::string
+{
+    return R"({"tel":{"time":[0],"distance":[0],"speed":[)" + std::string(speed) + R"(],"throttle":[70],"brake":[)" +
+           std::string(brake) + "]}}";
+}
+
+class RaceFixture
+{
+  public:
+    RaceFixture()
+    {
+        std::random_device random;
+        const auto stamp = std::chrono::steady_clock::now().time_since_epoch().count();
+        root = fs::temp_directory_path() / ("f1-telemetry-" + std::to_string(stamp) + "-" + std::to_string(random()));
+        REQUIRE(fs::create_directory(root));
+        REQUIRE(fs::create_directory(root / "HAM"));
+        REQUIRE(fs::create_directory(root / "VER"));
+        write("session_info.json", session_info);
+        write("drivers.json", drivers);
+        write("session_laptimes.json", session_timing);
+        write("HAM/laptimes.json", ham_timing);
+        write("VER/laptimes.json", ver_timing);
+        write("HAM/3_tel.json", trace_json());
+    }
+
+    ~RaceFixture()
+    {
+        std::error_code ignored;
+        fs::remove_all(root, ignored);
+    }
+
+    RaceFixture(const RaceFixture&) = delete;
+    auto operator=(const RaceFixture&) -> RaceFixture& = delete;
+
+    void write(const fs::path& path, std::string_view text) const
+    {
+        std::ofstream out(root / path, std::ios::binary);
+        out.write(text.data(), static_cast<std::streamsize>(text.size()));
+        out.close();
+        REQUIRE(out);
+    }
+
+    auto session() const -> Session
+    {
+        auto result = load_session(root);
+        REQUIRE(result.has_value());
+        return std::move(*result);
+    }
+
+    fs::path root;
+};
+
+template <typename T> void check_error(const Result<T>& result, ErrorCode code)
+{
+    REQUIRE_FALSE(result.has_value());
+    CHECK(result.error().code == code);
+}
+
+auto has_diagnostic(const std::vector<Diagnostic>& diagnostics, DiagnosticCode code, int lap) -> bool
+{
+    return std::ranges::any_of(diagnostics, [=](const Diagnostic& diagnostic)
+                               { return diagnostic.code == code && diagnostic.lap.lap_number == lap; });
+}
+
+auto repeat_array(std::string_view token, int n) -> std::string
+{
+    std::string result = "[";
+    for (int i = 0; i < n; ++i)
+    {
+        if (i > 0)
+        {
+            result += ',';
+        }
+        result += token;
+    }
+    return result + ']';
+}
+
+auto timing_rows(int n) -> std::string
+{
+    std::string laps = "[1";
+    for (int lap = 2; lap <= n; ++lap)
+    {
+        laps += ',' + std::to_string(lap);
+    }
+    const auto times = repeat_array("1", n);
+    return R"({"drv":)" + repeat_array(R"("HAM")", n) + R"(,"lap":)" + laps + R"(],"time":)" + times + R"(,"s1":)" +
+           times + R"(,"s2":)" + times + R"(,"s3":)" + times + '}';
+}
+
+auto samples(int n) -> std::string
+{
+    const auto array = repeat_array("0", n);
+    return R"({"tel":{"time":)" + array + R"(,"distance":)" + array + R"(,"speed":)" + array + R"(,"throttle":)" +
+           array + R"(,"brake":)" + array + "}}";
+}
+} // namespace
+
+TEST_SUITE("loader")
+{
+    TEST_CASE("shared metadata loads once and per-driver and trace reads are selective")
+    {
+        RaceFixture fixture;
+        fixture.write("VER/laptimes.json", "{");
+        const auto session = fixture.session();
+        REQUIRE(session.drivers().size() == 2);
+        CHECK(session.drivers().at("HAM").number == std::optional<std::string>{"044"});
+        CHECK(session.source().date_text == "2024-07-07T13:04:57.029000");
+        CHECK(session.source().expected_laps == std::optional{52});
+        REQUIRE(fs::remove(fixture.root / "session_laptimes.json"));
+
+        const auto ham = load_lap(session, "HAM", 3);
+        REQUIRE(ham.has_value());
+        CHECK(ham->consistent_join);
+        CHECK(ham->timing.lap_seconds == std::optional{90.0});
+        CHECK(ham->timing.sector_seconds[0] == std::optional{29.0});
+        CHECK(ham->driver_table == fs::path("HAM/laptimes.json"));
+        check_error(load_lap(session, "VER", 3), ErrorCode::InvalidJson);
+        const auto trace = load_trace(session, "HAM", 3);
+        REQUIRE(trace.has_value());
+        REQUIRE(trace->samples.size() == 1);
+        CHECK(trace->samples.front().speed_kmh == std::optional{310.0});
+        CHECK(trace->file == fs::path("HAM/3_tel.json"));
+        check_error(load_trace(session, "HAM", 4), ErrorCode::MissingFile);
+    }
+
+    TEST_CASE("session supports a single driver and twenty drivers and rejects repeated identifiers")
+    {
+        RaceFixture fixture;
+        const auto timing = timing_rows(3);
+        fixture.write("session_laptimes.json", timing);
+        fixture.write("drivers.json", R"({"drivers":[{"driver":"HAM"}]})");
+        CHECK(fixture.session().drivers().size() == 1);
+        std::string twenty = R"({"drivers":[{"driver":"HAM"})";
+        for (char last = 'A'; last <= 'S'; ++last)
+        {
+            twenty += R"(,{"driver":"AA)" + std::string(1, last) + R"("})";
+        }
+        fixture.write("drivers.json", twenty + "]}");
+        CHECK(fixture.session().drivers().size() == 20);
+        fixture.write("drivers.json", R"({"drivers":[{"driver":"HAM"},{"driver":"HAM"}]})");
+        check_error(load_session(fixture.root), ErrorCode::DuplicateKey);
+    }
+
+    TEST_CASE("selected timing distinguishes zero, explicit missing values, and independent flags")
+    {
+        RaceFixture fixture;
+        constexpr auto row = R"({"drv":["HAM"],"lap":[3],"time":[0],"s1":[null],"s2":["None"],"s3":[25],
+                             "del":[true],"pin":[1.5]})";
+        fixture.write("session_laptimes.json", row);
+        fixture.write("HAM/laptimes.json", row);
+        const auto lap = load_lap(fixture.session(), "HAM", 3);
+        REQUIRE(lap.has_value());
+        CHECK(lap->consistent_join);
+        CHECK(lap->timing.lap_seconds == std::optional{0.0});
+        CHECK_FALSE(lap->timing.sector_seconds[0].has_value());
+        CHECK_FALSE(lap->timing.sector_seconds[1].has_value());
+        CHECK(lap->timing.sector_seconds[2] == std::optional{25.0});
+        CHECK(lap->timing.deleted == FlagState::Present);
+        CHECK(lap->timing.pit_in == FlagState::Present);
+        CHECK(lap->timing.pit_out == FlagState::Unknown);
+    }
+
+    TEST_CASE("keyed join diagnostics preserve valid sibling laps")
+    {
+        RaceFixture fixture;
+        const auto session = fixture.session();
+        SUBCASE("conflict omits only the disputed recorded field")
+        {
+            fixture.write("HAM/laptimes.json",
+                          R"({"drv":["HAM","HAM"],"lap":[3,4],"time":[93,91],"s1":[29,30],"s2":[36,36],"s3":[25,25],
+                "del":[false,false],"pin":["None","None"],"pout":[null,null]})");
+            const auto lap = load_lap(session, "HAM", 3);
+            REQUIRE(lap.has_value());
+            CHECK_FALSE(lap->consistent_join);
+            CHECK_FALSE(lap->timing.lap_seconds.has_value());
+            CHECK(lap->timing.sector_seconds[0] == std::optional{29.0});
+            CHECK(has_diagnostic(lap->diagnostics, DiagnosticCode::TimingMismatch, 3));
+        }
+        SUBCASE("missing and extra keys are reported on their own laps")
+        {
+            fixture.write("HAM/laptimes.json",
+                          R"({"drv":["HAM","HAM"],"lap":[5,4],"time":[90,91],"s1":[29,30],"s2":[36,36],"s3":[25,25],
+                "del":[false,false],"pin":["None","None"],"pout":[null,null]})");
+            const auto lap = load_lap(session, "HAM", 3);
+            REQUIRE(lap.has_value());
+            CHECK_FALSE(lap->consistent_join);
+            CHECK(has_diagnostic(lap->diagnostics, DiagnosticCode::MissingDriverRow, 3));
+            CHECK(has_diagnostic(lap->diagnostics, DiagnosticCode::ExtraDriverRow, 5));
+        }
+        SUBCASE("duplicate driver-table rows only invalidate the duplicate key")
+        {
+            fixture.write("HAM/laptimes.json",
+                          R"({"drv":["HAM","HAM","HAM"],"lap":[3,3,4],"time":[90,90,91],"s1":[29,29,30],"s2":[36,36,36],
+                "s3":[25,25,25],"del":[false,false,false],"pin":["None","None","None"],"pout":[null,null,null]})");
+            const auto lap = load_lap(session, "HAM", 3);
+            REQUIRE(lap.has_value());
+            CHECK_FALSE(lap->consistent_join);
+            CHECK(has_diagnostic(lap->diagnostics, DiagnosticCode::DuplicateDriverRow, 3));
+        }
+        SUBCASE("a row for another driver violates directory consistency")
+        {
+            fixture.write("HAM/laptimes.json",
+                          R"({"drv":["VER","HAM"],"lap":[3,4],"time":[90,91],"s1":[29,30],"s2":[36,36],"s3":[25,25],
+                "del":[false,false],"pin":["None","None"],"pout":[null,null]})");
+            const auto lap = load_lap(session, "HAM", 3);
+            REQUIRE(lap.has_value());
+            CHECK_FALSE(lap->consistent_join);
+            CHECK(has_diagnostic(lap->diagnostics, DiagnosticCode::InvalidDriverRow, 3));
+        }
+        const auto sibling = load_lap(session, "HAM", 4);
+        REQUIRE(sibling.has_value());
+        CHECK(sibling->consistent_join);
+    }
+
+    TEST_CASE("unknown and malformed selection never forms a valid file request")
+    {
+        RaceFixture fixture;
+        const auto session = fixture.session();
+        for (const auto code : {"../HAM", "HA/", "HA\\", "C:H", "ham", "NUL"})
+        {
+            check_error(load_trace(session, code, 3), ErrorCode::InvalidSelection);
+        }
+        check_error(load_lap(session, "NOR", 3), ErrorCode::UnknownDriver);
+        check_error(load_lap(session, "HAM", 0), ErrorCode::InvalidSelection);
+        check_error(load_trace(session, "HAM", -1), ErrorCode::InvalidSelection);
+        check_error(load_trace(session, "HAM", 5), ErrorCode::UnknownLap);
+    }
+
+    TEST_CASE("a linked driver directory cannot redirect reads outside the Race")
+    {
+        RaceFixture fixture;
+        RaceFixture outside;
+        const auto session = fixture.session();
+        fs::rename(fixture.root / "HAM", fixture.root / "original-HAM");
+        std::error_code error;
+        fs::create_directory_symlink(outside.root / "HAM", fixture.root / "HAM", error);
+#ifdef _WIN32
+        if (error == std::errc::permission_denied || error.value() == 1314)
+        {
+            MESSAGE("Directory symlink creation needs Windows Developer Mode or permission");
+            return;
+        }
+#endif
+        REQUIRE_FALSE(error);
+        check_error(load_lap(session, "HAM", 3), ErrorCode::UnsafePath);
+        check_error(load_trace(session, "HAM", 3), ErrorCode::UnsafePath);
+    }
+
+    TEST_CASE("unusable shared metadata reports a structural error")
+    {
+        RaceFixture fixture;
+        SUBCASE("duplicate shared lap key")
+        {
+            fixture.write("session_laptimes.json",
+                          R"({"drv":["HAM","HAM"],"lap":[3,3],"time":[1,1],"s1":[1,1],"s2":[1,1],"s3":[1,1]})");
+            check_error(load_session(fixture.root), ErrorCode::DuplicateKey);
+        }
+        SUBCASE("wrong schema and missing fields")
+        {
+            for (const auto json :
+                 {R"([])", R"({"drv":"HAM"})", R"({"drv":[],"lap":[],"time":[],"s1":[],"s2":[],"s3":[]})",
+                  R"({"drv":["HAM"],"lap":[3.0],"time":[1],"s1":[1],"s2":[1],"s3":[1]})",
+                  R"({"drv":["HAM"],"lap":[3],"time":[true],"s1":[1],"s2":[1],"s3":[1]})",
+                  R"({"drv":["HAM"],"lap":[3],"time":[1],"s1":[],"s2":[1],"s3":[1]})"})
+            {
+                fixture.write("session_laptimes.json", json);
+                check_error(load_session(fixture.root), ErrorCode::InvalidSchema);
+            }
+        }
+        SUBCASE("wrong race")
+        {
+            auto wrong_race = std::string(session_info);
+            wrong_race.replace(wrong_race.find("British Grand Prix"), 18, "Belgian Grand Prix");
+            fixture.write("session_info.json", wrong_race);
+            check_error(load_session(fixture.root), ErrorCode::UnsupportedSession);
+        }
+        SUBCASE("missing and unreadable file paths")
+        {
+            REQUIRE(fs::remove(fixture.root / "session_info.json"));
+            check_error(load_session(fixture.root), ErrorCode::MissingFile);
+            REQUIRE(fs::create_directory(fixture.root / "session_info.json"));
+            check_error(load_session(fixture.root), ErrorCode::UnreadableFile);
+        }
+    }
+
+    TEST_CASE("file sizes accept equality and reject one byte beyond each independent limit")
+    {
+        RaceFixture fixture;
+        const auto check_size = [&](const fs::path& file, std::string_view json, std::size_t limit, auto&& read)
+        {
+            auto padded = std::string(json);
+            padded.resize(limit, ' ');
+            fixture.write(file, padded);
+            CHECK(read().has_value());
+            padded.push_back(' ');
+            fixture.write(file, padded);
+            check_error(read(), ErrorCode::FileTooLarge);
+            fixture.write(file, json);
+        };
+        const auto load = [&] { return load_session(fixture.root); };
+        check_size("session_info.json", session_info, 2097152, load);
+        check_size("drivers.json", drivers, 2097152, load);
+        check_size("session_laptimes.json", session_timing, 2097152, load);
+
+        const auto session = fixture.session();
+        check_size("HAM/laptimes.json", ham_timing, 524288, [&] { return load_lap(session, "HAM", 3); });
+        check_size("HAM/3_tel.json", trace_json(), 524288, [&] { return load_trace(session, "HAM", 3); });
+    }
+
+    TEST_CASE("timing and trace columns cap their lengths before materialization")
+    {
+        RaceFixture fixture;
+        fixture.write("session_laptimes.json", timing_rows(2048));
+        auto session = fixture.session();
+        fixture.write("HAM/laptimes.json", timing_rows(2048));
+        const auto lap = load_lap(session, "HAM", 2048);
+        REQUIRE(lap.has_value());
+        CHECK(lap->consistent_join);
+        fixture.write("HAM/laptimes.json", timing_rows(2049));
+        check_error(load_lap(session, "HAM", 3), ErrorCode::TooManyRows);
+        fixture.write("session_laptimes.json", timing_rows(2049));
+        check_error(load_session(fixture.root), ErrorCode::TooManyRows);
+
+        fixture.write("HAM/3_tel.json", samples(2048));
+        const auto trace = load_trace(session, "HAM", 3);
+        REQUIRE(trace.has_value());
+        CHECK(trace->samples.size() == 2048);
+        fixture.write("HAM/3_tel.json", samples(2049));
+        check_error(load_trace(session, "HAM", 3), ErrorCode::TooManySamples);
+    }
+
+    TEST_CASE("trace structure is distinct from invalid channel cells")
+    {
+        RaceFixture fixture;
+        const auto session = fixture.session();
+        for (const auto json : {R"({)", R"([])", R"({"tel":[]})", R"({"tel":{"time":0}})",
+                                R"({"tel":{"time":[],"distance":[],"speed":[],"throttle":[],"brake":[]}})",
+                                R"({"tel":{"time":[0],"distance":[0,1],"speed":[1],"throttle":[0],"brake":[0]}})"})
+        {
+            fixture.write("HAM/3_tel.json", json);
+            check_error(load_trace(session, "HAM", 3),
+                        std::string_view(json) == "{" ? ErrorCode::InvalidJson : ErrorCode::InvalidSchema);
+        }
+        fixture.write("HAM/3_tel.json", trace_json("1", "null"));
+        const auto trace = load_trace(session, "HAM", 3);
+        REQUIRE(trace.has_value());
+        CHECK_FALSE(trace->samples.front().speed_kmh.has_value());
+        CHECK(trace->samples.front().brake_active == std::optional{true});
+        CHECK(has_diagnostic(trace->diagnostics, DiagnosticCode::InvalidSpeed, 3));
+    }
+
+    TEST_CASE("brake accepts only numeric binary states")
+    {
+        RaceFixture fixture;
+        const auto session = fixture.session();
+        for (const auto token : {"0", "1", "0.0", "1.0"})
+        {
+            fixture.write("HAM/3_tel.json", trace_json(token));
+            const auto trace = load_trace(session, "HAM", 3);
+            REQUIRE(trace.has_value());
+            CHECK(trace->samples.front().brake_active == std::optional{token[0] == '1'});
+        }
+        for (const auto token : {"true", "false", "2", "-1", "0.5", R"("1")", "null"})
+        {
+            fixture.write("HAM/3_tel.json", trace_json(token));
+            const auto trace = load_trace(session, "HAM", 3);
+            REQUIRE(trace.has_value());
+            CHECK_FALSE(trace->samples.front().brake_active.has_value());
+            CHECK(trace->samples.front().speed_kmh == std::optional{310.0});
+            CHECK(has_diagnostic(trace->diagnostics, DiagnosticCode::InvalidBrake, 3));
+        }
+    }
+}
+} // namespace f1_pulse::telemetry::test
