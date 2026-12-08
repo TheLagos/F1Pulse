@@ -2,6 +2,7 @@
 
 #include <array>
 #include <compare>
+#include <cstddef>
 #include <expected>
 #include <filesystem>
 #include <map>
@@ -72,6 +73,8 @@ enum class ErrorCode
     DuplicateKey,
     TooManyRows,
     TooManySamples,
+    NoLapData,
+    MismatchedInputs,
 };
 
 struct TelemetryError
@@ -96,6 +99,15 @@ enum class DiagnosticCode
     InvalidSpeed,
     InvalidThrottle,
     InvalidBrake,
+    SamplingGap,
+    InsufficientSamples,
+    InsufficientCoverage,
+    NegativeDistance,
+    RepeatedDistance,
+    DecreasingDistance,
+    MissingSector,
+    TraceDurationMismatch,
+    FirstLapAnomaly,
 };
 
 struct Diagnostic
@@ -166,4 +178,46 @@ class Session
 auto load_session(const std::filesystem::path& race_root) -> Result<Session>;
 auto load_lap(const Session& session, std::string_view driver_code, int lap_number) -> Result<Lap>;
 auto load_trace(const Session& session, std::string_view driver_code, int lap_number) -> Result<TelemetryTrace>;
+
+struct TelemetryCoverage
+{
+    std::size_t sample_count{};
+    std::optional<std::size_t> excluded_intervals;
+    std::optional<double> observed_seconds;
+    std::optional<double> included_seconds;
+    std::optional<double> max_dt_seconds;
+    std::optional<double> fraction;
+};
+
+struct LapMetrics
+{
+    RaceSource source;
+    LapKey key;
+    RecordedTiming timing;
+    bool clean_timing{};
+    std::optional<double> peak_speed_kmh;
+    std::optional<double> weighted_throttle_percent;
+    std::optional<double> brake_active_fraction;
+    TelemetryCoverage coverage;
+    std::optional<double> trace_minus_lap_seconds;
+    std::optional<std::filesystem::path> session_table;
+    std::optional<std::filesystem::path> driver_table;
+    std::optional<std::filesystem::path> trace_file;
+    std::vector<Diagnostic> diagnostics;
+};
+
+struct LapComparison
+{
+    LapMetrics a;
+    LapMetrics b;
+    std::optional<double> recorded_lap_delta_seconds;
+    std::array<std::optional<double>, 3> recorded_sector_delta_seconds{};
+    std::optional<double> peak_speed_delta_kmh;
+    std::optional<double> weighted_throttle_delta_points;
+    std::optional<double> brake_active_fraction_delta;
+};
+
+/// Borrows at least one input for the call. Two inputs must identify the same local lap.
+auto analyze_lap(const Lap* lap, const TelemetryTrace* trace) -> Result<LapMetrics>;
+auto compare_laps(const LapMetrics& a, const LapMetrics& b) -> LapComparison;
 } // namespace f1_pulse::telemetry

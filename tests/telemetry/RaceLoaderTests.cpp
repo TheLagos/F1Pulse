@@ -389,6 +389,17 @@ TEST_SUITE("loader")
         CHECK(has_diagnostic(trace->diagnostics, DiagnosticCode::InvalidSpeed, 3));
     }
 
+    TEST_CASE("literal NUL cannot terminate a JSON document before malformed trailing bytes")
+    {
+        RaceFixture fixture;
+        const auto session = fixture.session();
+        auto bytes = trace_json();
+        bytes.push_back('\0');
+        bytes += "{";
+        fixture.write("HAM/3_tel.json", bytes);
+        check_error(load_trace(session, "HAM", 3), ErrorCode::InvalidJson);
+    }
+
     TEST_CASE("brake accepts only numeric binary states")
     {
         RaceFixture fixture;

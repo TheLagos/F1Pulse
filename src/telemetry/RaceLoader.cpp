@@ -173,6 +173,11 @@ auto read_json(const fs::path& root, const fs::path& file, std::uintmax_t limit)
     {
         return failure(ErrorCode::UnreadableFile, file);
     }
+    // The JSON lexer treats a literal NUL as end-of-input.
+    if (bytes.find('\0') != std::string::npos)
+    {
+        return failure(ErrorCode::InvalidJson, file);
+    }
     try
     {
         return Json::parse(bytes);
