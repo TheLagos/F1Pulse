@@ -97,10 +97,10 @@ F1Pulse/model/Meta-Llama-3.1-8B-Instruct-Q4_K_M.gguf
 ### Run options
 
 ```
-f1_pulse [path/to/model.gguf] [--race <dir>]
+f1_pulse [path/to/model.gguf] [--race <dir>] [--help]
 ```
 
-`--race` selects the local Race directory. The default is `data/raw/tracinginsights/2024/British Grand Prix/Race` in the source tree, as described in [data/README.md](data/README.md). The console loads the Race telemetry before the model. If the directory is missing or invalid, it prints the path, the error code, file and field, and exits with status 1 without loading the model. `--race` without a value, an unknown `--` option, or a second model path prints the usage and exits with status 1.
+`--race` selects the local Race directory. The default is `data/raw/tracinginsights/2024/British Grand Prix/Race` in the source tree, as described in [data/README.md](data/README.md). The console loads the Race telemetry before the model. If the directory is missing or invalid, it prints the path, the error code, file and field, and exits with status 1 without loading the model. `--help` prints the usage to standard output and exits with status 0. `--race` without a value, an unknown `--` option, or a second model path prints the usage to standard error and exits with status 1.
 
 At startup the console prints the HAM vs VER lap 3 comparison that the model receives as its only data.
 

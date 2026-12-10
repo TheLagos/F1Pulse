@@ -9,6 +9,7 @@
 
 #include <array>
 #include <condition_variable>
+#include <cstdint>
 #include <deque>
 #include <expected>
 #include <filesystem>
@@ -40,10 +41,14 @@ constexpr int compared_lap = 3;
 constexpr std::string_view driver_a = "HAM";
 constexpr std::string_view driver_b = "VER";
 
+constexpr std::uint32_t answer_token_budget = 512;
+constexpr std::string_view usage = "Usage: f1_pulse [model.gguf] [--race <dir>] [--help]\n";
+
 struct Arguments
 {
     std::optional<std::filesystem::path> model;
     std::filesystem::path race;
+    bool help = false;
 };
 
 /// Shared between the inference worker (producer) and the main thread (consumer) for one request.
@@ -75,7 +80,7 @@ auto has_interactive_terminal() -> bool
 #endif
 }
 
-/// Accepts `[model.gguf] [--race <dir>]`. Returns nullopt on a usage error.
+/// Accepts `[model.gguf] [--race <dir>] [--help]`. Returns nullopt on a usage error.
 template <typename Char> auto parse_arguments(int argc, Char** argv) -> std::optional<Arguments>
 {
     Arguments arguments{std::nullopt, std::filesystem::path(F1_DEFAULT_RACE_DIR)};
@@ -83,7 +88,11 @@ template <typename Char> auto parse_arguments(int argc, Char** argv) -> std::opt
     {
         const std::filesystem::path argument(argv[i]);
         const auto text = argument.u8string();
-        if (text == u8"--race")
+        if (text == u8"--help")
+        {
+            arguments.help = true;
+        }
+        else if (text == u8"--race")
         {
             if (i + 1 >= argc)
             {
@@ -156,7 +165,7 @@ auto driver_label(const telemetry::Session& session, std::string_view code) -> s
     {
         full_name = driver.first_name ? driver.first_name : driver.last_name;
     }
-    return assistant::DriverLabel{driver.code, full_name, driver.team};
+    return assistant::DriverLabel{full_name, driver.team};
 }
 
 auto load_context(const std::filesystem::path& race) -> telemetry::Result<std::string>
@@ -217,7 +226,8 @@ auto print_event(const ai::GenerationEvent& event) -> bool
         std::cout << "\n[error] ";
         if (failed->error.code == ai::EngineErrorCode::ContextOverflow)
         {
-            std::cout << "The question is too long for the model's context window. ";
+            std::cout << "The prompt plus the " << answer_token_budget
+                      << "-token answer budget exceeds the model's context window. ";
         }
         std::cout << failed->error.message << "\n";
     }
@@ -278,7 +288,7 @@ auto sampling_params() -> ai::SamplingParams
     params.stop_sequences = assistant::llama3_stop_sequences();
     params.temperature = 0.2f;
     params.top_p = 0.9f;
-    params.max_tokens = 512;
+    params.max_tokens = answer_token_budget;
     return params;
 }
 } // namespace
@@ -297,8 +307,13 @@ int main(int argc, char** argv)
     const auto arguments = parse_arguments(argc, argv);
     if (!arguments)
     {
-        std::cerr << "Usage: f1_pulse [model.gguf] [--race <dir>]\n";
+        std::cerr << usage;
         return 1;
+    }
+    if (arguments->help)
+    {
+        std::cout << usage;
+        return 0;
     }
 
     // Telemetry first: a missing or invalid Race must not cost a model load.

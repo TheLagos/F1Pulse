@@ -11,7 +11,6 @@ namespace f1_pulse::assistant
 {
 struct DriverLabel
 {
-    std::string code;
     std::optional<std::string> full_name;
     std::optional<std::string> team;
 };
