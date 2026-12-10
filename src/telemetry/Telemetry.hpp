@@ -1,0 +1,225 @@
+#pragma once
+
+#include <array>
+#include <compare>
+#include <cstddef>
+#include <expected>
+#include <filesystem>
+#include <map>
+#include <optional>
+#include <string>
+#include <string_view>
+#include <vector>
+
+namespace f1_pulse::telemetry
+{
+struct LapKey
+{
+    std::string driver_code;
+    int lap_number{};
+    auto operator<=>(const LapKey&) const = default;
+};
+
+struct RaceSource
+{
+    std::filesystem::path root;
+    std::string date_text;
+    std::optional<int> expected_laps;
+
+    static constexpr std::string_view repository = "TracingInsights/2024";
+    static constexpr std::string_view event = "British Grand Prix";
+    static constexpr std::string_view session = "Race";
+    static constexpr std::string_view declared_revision = "d1543a71370d9b617b627319f8ad80b2f85dfd5e";
+};
+
+struct Driver
+{
+    std::string code;
+    std::optional<std::string> number;
+    std::optional<std::string> first_name;
+    std::optional<std::string> last_name;
+    std::optional<std::string> team;
+};
+
+enum class FlagState
+{
+    Unknown,
+    Absent,
+    Present,
+};
+
+struct RecordedTiming
+{
+    std::optional<double> lap_seconds;
+    std::array<std::optional<double>, 3> sector_seconds{};
+    FlagState deleted{};
+    FlagState pit_in{};
+    FlagState pit_out{};
+};
+
+enum class ErrorCode
+{
+    InvalidRoot,
+    UnsupportedSession,
+    InvalidSelection,
+    UnknownDriver,
+    UnknownLap,
+    UnsafePath,
+    MissingFile,
+    UnreadableFile,
+    FileTooLarge,
+    InvalidJson,
+    InvalidSchema,
+    DuplicateKey,
+    TooManyRows,
+    TooManySamples,
+    NoLapData,
+    MismatchedInputs,
+};
+
+struct TelemetryError
+{
+    ErrorCode code;
+    std::filesystem::path file;
+    std::optional<LapKey> lap;
+    std::string field;
+};
+
+template <typename T> using Result = std::expected<T, TelemetryError>;
+
+enum class DiagnosticCode
+{
+    MissingDriverRow,
+    ExtraDriverRow,
+    InvalidDriverRow,
+    DuplicateDriverRow,
+    TimingMismatch,
+    InvalidTime,
+    InvalidDistance,
+    InvalidSpeed,
+    InvalidThrottle,
+    InvalidBrake,
+    SamplingGap,
+    InsufficientSamples,
+    InsufficientCoverage,
+    NegativeDistance,
+    RepeatedDistance,
+    DecreasingDistance,
+    MissingSector,
+    TraceDurationMismatch,
+    FirstLapAnomaly,
+};
+
+struct Diagnostic
+{
+    DiagnosticCode code;
+    std::optional<LapKey> lap;
+    std::filesystem::path file;
+    std::string field;
+    // Zero-based source table index for a row without a valid lap key.
+    std::optional<std::size_t> source_row_index{};
+};
+
+struct Lap
+{
+    RaceSource source;
+    LapKey key;
+    RecordedTiming timing;
+    bool consistent_join{};
+    std::filesystem::path session_table;
+    std::filesystem::path driver_table;
+    std::vector<Diagnostic> diagnostics;
+};
+
+struct TelemetrySample
+{
+    std::optional<double> time_seconds;
+    std::optional<double> distance_metres;
+    std::optional<double> speed_kmh;
+    std::optional<double> throttle_percent;
+    std::optional<bool> brake_active;
+};
+
+struct TelemetryTrace
+{
+    RaceSource source;
+    LapKey key;
+    std::filesystem::path file;
+    std::vector<TelemetrySample> samples;
+    std::vector<Diagnostic> diagnostics;
+};
+
+namespace detail
+{
+struct TimingRow
+{
+    RecordedTiming timing;
+    std::optional<double> pit_in_marker;
+    std::optional<double> pit_out_marker;
+};
+} // namespace detail
+
+/// Holds the shared metadata for one local Race. Keep the directory stable during each loader call.
+class Session
+{
+  public:
+    auto source() const -> const RaceSource&;
+    auto drivers() const -> const std::map<std::string, Driver, std::less<>>&;
+
+  private:
+    Session() = default;
+    RaceSource m_source;
+    std::map<std::string, Driver, std::less<>> m_drivers;
+    std::map<LapKey, detail::TimingRow> m_timing;
+
+    friend auto load_session(const std::filesystem::path&) -> Result<Session>;
+    friend auto load_lap(const Session&, std::string_view, int) -> Result<Lap>;
+    friend auto load_trace(const Session&, std::string_view, int) -> Result<TelemetryTrace>;
+};
+
+auto load_session(const std::filesystem::path& race_root) -> Result<Session>;
+auto load_lap(const Session& session, std::string_view driver_code, int lap_number) -> Result<Lap>;
+auto load_trace(const Session& session, std::string_view driver_code, int lap_number) -> Result<TelemetryTrace>;
+
+struct TelemetryCoverage
+{
+    std::size_t sample_count{};
+    std::optional<std::size_t> excluded_intervals;
+    std::optional<double> observed_seconds;
+    std::optional<double> included_seconds;
+    std::optional<double> max_dt_seconds;
+    std::optional<double> fraction;
+};
+
+struct LapMetrics
+{
+    RaceSource source;
+    LapKey key;
+    RecordedTiming timing;
+    bool clean_timing{};
+    std::optional<double> peak_speed_kmh;
+    std::optional<double> weighted_throttle_percent;
+    std::optional<double> brake_active_fraction;
+    TelemetryCoverage coverage;
+    std::optional<double> trace_minus_lap_seconds;
+    std::optional<std::filesystem::path> session_table;
+    std::optional<std::filesystem::path> driver_table;
+    std::optional<std::filesystem::path> trace_file;
+    std::vector<Diagnostic> diagnostics;
+};
+
+struct LapComparison
+{
+    LapMetrics a;
+    LapMetrics b;
+    std::optional<double> recorded_lap_delta_seconds;
+    std::array<std::optional<double>, 3> recorded_sector_delta_seconds{};
+    std::optional<double> peak_speed_delta_kmh;
+    std::optional<double> weighted_throttle_delta_points;
+    std::optional<double> brake_active_fraction_delta;
+};
+
+/// Borrows at least one input for the call. Two inputs must identify the same local lap.
+auto analyze_lap(const Lap* lap, const TelemetryTrace* trace) -> Result<LapMetrics>;
+auto compare_laps(const LapMetrics& a, const LapMetrics& b) -> LapComparison;
+} // namespace f1_pulse::telemetry
