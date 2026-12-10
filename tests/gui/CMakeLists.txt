@@ -1,0 +1,15 @@
+# QtTest suites for src/gui. Configured only when F1_BUILD_GUI is ON.
+qt_standard_project_setup(REQUIRES 6.8)
+
+# Qt DLLs for running tests from the build tree (no-op where Qt is on the loader path already).
+set(f1_gui_test_environment "PATH=path_list_prepend:$<TARGET_FILE_DIR:Qt6::Core>")
+
+qt_add_executable(f1_gui_bridge_tests ChatBridgeTests.cpp)
+target_compile_features(f1_gui_bridge_tests PRIVATE cxx_std_23)
+target_link_libraries(f1_gui_bridge_tests PRIVATE f1_gui_core Qt6::Test f1_warnings)
+
+add_test(NAME gui.bridge COMMAND f1_gui_bridge_tests)
+set_tests_properties(gui.bridge PROPERTIES
+    LABELS unit
+    TIMEOUT 60
+    ENVIRONMENT_MODIFICATION "${f1_gui_test_environment}")

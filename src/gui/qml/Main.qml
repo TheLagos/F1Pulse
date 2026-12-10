@@ -5,6 +5,8 @@ import QtQuick.Controls.Material
 ApplicationWindow {
     id: window
 
+    required property QtObject chat // gui::ChatBridge, set by main.cpp
+
     width: 1280
     height: 800
     minimumWidth: 1024

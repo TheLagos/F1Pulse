@@ -5,3 +5,7 @@ add_subdirectory(ai)
 add_subdirectory(textstream)
 add_subdirectory(telemetry)
 add_subdirectory(assistant)
+
+if(F1_BUILD_GUI)
+    add_subdirectory(gui)
+endif()
