@@ -719,4 +719,29 @@ TEST_SUITE("loader")
         }
     }
 }
+
+TEST_SUITE("series")
+{
+    TEST_CASE("lap_numbers lists a driver's laps from the shared timing table in ascending order")
+    {
+        RaceFixture fixture;
+        fixture.write("session_laptimes.json", R"({
+            "drv":["HAM","VER","HAM","HAM"],"lap":[5,3,3,4],"time":[93,92,90,91],
+            "s1":[29,31,29,30],"s2":[36,36,36,36],"s3":[25,25,25,25],
+            "del":[false,false,false,false],"pin":["None","None","None","None"],"pout":[null,null,null,null]
+        })");
+        const auto session = fixture.session();
+        CHECK(session.lap_numbers("HAM") == std::vector<int>{3, 4, 5});
+        CHECK(session.lap_numbers("VER") == std::vector<int>{3});
+    }
+
+    TEST_CASE("lap_numbers is empty for an unknown driver")
+    {
+        RaceFixture fixture;
+        const auto session = fixture.session();
+        CHECK(session.lap_numbers("XXX").empty());
+        CHECK(session.lap_numbers("").empty());
+        CHECK(session.lap_numbers("HA").empty());
+    }
+}
 } // namespace f1_pulse::telemetry::test

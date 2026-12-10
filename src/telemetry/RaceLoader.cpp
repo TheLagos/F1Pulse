@@ -875,6 +875,18 @@ auto Session::drivers() const -> const std::map<std::string, Driver, std::less<>
     return m_drivers;
 }
 
+auto Session::lap_numbers(std::string_view driver_code) const -> std::vector<int>
+{
+    std::vector<int> laps;
+    // LapKey orders by driver code, then lap number: one driver's laps are contiguous and ascending.
+    for (auto row = m_timing.lower_bound(LapKey{std::string(driver_code), std::numeric_limits<int>::min()});
+         row != m_timing.end() && row->first.driver_code == driver_code; ++row)
+    {
+        laps.push_back(row->first.lap_number);
+    }
+    return laps;
+}
+
 auto load_session(const fs::path& race_root) -> Result<Session>
 {
     auto root = resolve_root(race_root);
