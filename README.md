@@ -1,59 +1,95 @@
 # F1 Pulse
 
-A local, offline AI assistant for Formula 1 telemetry analysis, written in modern C++23 on top of [llama.cpp](https://github.com/ggerganov/llama.cpp).
+A local, offline AI assistant for Formula 1 telemetry analysis, written in C++23 on top of [llama.cpp](https://github.com/ggerganov/llama.cpp).
 
-The goal: ingest live and historical telemetry (OpenF1), keep it in an embedded database, and let a local language model answer questions about it with retrieval-augmented generation (RAG), through a Qt desktop interface. No cloud, everything runs on the user's machine.
+## v0.1.0: grounded console chat
 
-## Status: work in progress (pre-0.1)
+Release v0.1.0 is a console application that answers questions about one fixed comparison: **Hamilton (HAM) vs Verstappen (VER), lap 3 of the 2024 British Grand Prix Race**.
 
-Working today:
+1. `src/telemetry` loads the local Race recording and computes deterministic lap metrics for both drivers.
+2. `src/assistant` turns the comparison into a bounded text context and formats the prompt for the Llama 3 Instruct template, neutralizing control markers in user and data text.
+3. The console sends each question through `InferenceService` (one worker thread, FIFO queue) to a local GGUF model loaded by llama.cpp, and streams the answer.
 
-- Local LLM inference through llama.cpp: model loading, batched prompt prefill, sampling (temperature, top-k, top-p, greedy), stop sequences
-- Streaming generation through events (`TextChunk`, `Done`, `Cancelled`, `Failed`) with cooperative cancellation (`std::stop_token`)
-- UTF-8-safe output: a token can end in the middle of a multi-byte character, so the `textstream` module buffers incomplete characters and stop-sequence prefixes
-- Text embeddings through the same loaded model
-- Error handling without exceptions (`std::expected` with typed error codes)
-- In-memory vector store with cosine similarity (placeholder for a real database)
-- Grounded console chat: single-turn questions about a deterministic HAM vs VER lap 3 comparison from a local Race recording, sent through the inference service
-- GPU acceleration through Vulkan (verified on Windows with a 12 GB GPU)
-- Modular CMake build for Windows and Linux, unit tests for the streaming layer
+The model receives only the grounding rules, the comparison and your question. Nothing leaves your machine.
 
-Planned:
+## Requirements
 
-- [x] Inference service: task queue, worker thread, cancellation of the current task
-- [ ] Telemetry ingestion from OpenF1
-- [ ] Embedded database (SQLite) instead of the in-memory store
-- [ ] RAG over telemetry
-- [ ] Hardware-aware configuration
-- [ ] Qt/QML dashboard
-- [ ] Generic chat-template handling (currently Llama 3 only)
+- Windows 10/11 with Visual Studio 2026 (MSVC) and CMake 4.2+, or Ubuntu 24.04 with GCC 13, CMake and Ninja. Exact versions: [BUILD.md](BUILD.md#2-verify-the-cpu-build).
+- The llama.cpp submodule (`git clone --recurse-submodules`).
+- The local 2024 British GP Race recording (not shipped, see below).
+- A chat-tuned Llama 3.x Instruct GGUF model (not shipped, see below).
 
-## Quick start
+## Build
 
 ```sh
-git clone --recurse-submodules <https://github.com/TheLagos/F1Pulse.git>
+git clone --recurse-submodules https://github.com/TheLagos/F1Pulse.git
 cd F1Pulse
 ```
 
-Put a model into `model/` (default: Meta-Llama-3.1-8B-Instruct, Q4_K_M, about 5 GB) and the local Race recording into `data/raw/` as described in [data/README.md](data/README.md), then:
-
 ```powershell
-# Windows (PowerShell)
+# Windows: x64 Developer PowerShell for Visual Studio 2026
 cmake --preset windows-msvc-cpu
 cmake --build --preset windows-msvc-cpu
-.\build\windows-msvc-cpu\src\cli\Release\f1_pulse.exe
 ```
 
 ```sh
-# Linux (Ubuntu 24.04, WSL, Docker)
+# Linux: Ubuntu 24.04
 cmake --preset linux-gcc-cpu
 cmake --build --preset linux-gcc-cpu
-./build/linux-gcc-cpu/src/cli/f1_pulse
 ```
 
-The console prints the HAM vs VER lap 3 comparison, loads the model and answers questions about that data. Usage, `/context` and `exit`: [BUILD.md](BUILD.md#3-run-the-console-with-a-model).
+Tests, the optional Vulkan build and troubleshooting: [BUILD.md](BUILD.md).
 
-Prerequisites, Vulkan build, tests and troubleshooting: [BUILD.md](BUILD.md).
+## Data and model
+
+Neither the telemetry nor the model is included in the repository. Both `data/raw/` and `model/` are git-ignored.
+
+- **Telemetry:** copy the pinned TracingInsights Race recording to `data/raw/tracinginsights/2024/British Grand Prix/Race/`, as described in [data/README.md](data/README.md).
+- **Model:** put a single-file GGUF into `model/`. Recommended: **Llama-3.2-3B-Instruct, Q4_K_M**, for example `model/llama-3.2-3b-instruct-q4_k_m.gguf`.
+
+The built-in default model path is `model/Meta-Llama-3.1-8B-Instruct-Q4_K_M.gguf`. To use the recommended 3B model, pass its path on the command line or enter it at the setup prompt.
+
+## Run
+
+From the repository root:
+
+```powershell
+# Windows
+.\build\windows-msvc-cpu\src\cli\Release\f1_pulse.exe model\llama-3.2-3b-instruct-q4_k_m.gguf
+```
+
+```sh
+# Linux
+./build/linux-gcc-cpu/src/cli/f1_pulse model/llama-3.2-3b-instruct-q4_k_m.gguf
+```
+
+```
+f1_pulse [model.gguf] [--race <dir>] [--help]
+```
+
+- `model.gguf` uses the automatic profile and skips the setup prompts. Without it, a terminal session opens interactive setup, where Enter selects the default 8B path.
+- `--race <dir>` loads a different Race directory. The default is the `data/raw/...` path above.
+- `--help` prints the usage and exits with status 0. Invalid arguments print the usage to standard error and exit with status 1.
+
+The console loads the telemetry first, prints the HAM vs VER lap 3 comparison, then loads the model. Type a question and press Enter.
+
+- `/context` prints the comparison again.
+- `exit` or end of input (Ctrl+D on Linux, Ctrl+Z then Enter on Windows) quits.
+
+Setup options, memory budgets and further details: [BUILD.md](BUILD.md#3-run-the-console-with-a-model).
+
+## Known limitations
+
+- **Single-turn only.** Each question is answered without chat history. Ctrl+C terminates the process; there is no in-console cancellation.
+- **Llama 3 prompt format only.** Other model families may answer poorly.
+- **Memory.** The recommended 3B Q4_K_M model needs about 5.3 GiB of free RAM (measured; may vary with hardware and settings).
+- **Plain-text instructions.** Control markers in questions and data are neutralized, but small models may still follow instructions written as plain text in a question instead of the grounding rules.
+- **Data and model are not shipped.** Both must be obtained and placed locally.
+- **Fixed scope.** Only the HAM vs VER lap 3 comparison is available; the default model path still points to the 8B model.
+
+## Roadmap
+
+- v0.2: desktop UI (Qt).
 
 ## Platform support
 
@@ -65,39 +101,35 @@ Prerequisites, Vulkan build, tests and troubleshooting: [BUILD.md](BUILD.md).
 ## Architecture
 
 ```
-cli          console chat (to be replaced by the Qt UI)
+cli           console chat and model setup
   |
-services     inference service (single worker, FIFO queue)
+services      inference service (single worker, FIFO queue)
   |
-ai           IAIEngine interface, LlamaEngine (llama.cpp wrapper)
-  |    \
-  |     textstream   UTF-8 and stop-sequence streaming buffer
+ai            IAIEngine interface, LlamaEngine (llama.cpp wrapper)
   |
-storage      vector store (in-memory)  ->  math (cosine similarity)
+textstream    UTF-8 and stop-sequence streaming buffer
+
+assistant     Llama 3 prompt formatting, telemetry comparison context
+telemetry     offline Race loading and lap metrics
+configurator  hardware, backend and GGUF inspection, resource budgets
+storage/math  in-memory vector store, cosine similarity
 ```
 
-Dependencies point only downwards. Each module is a separate static library with its own `CMakeLists.txt`, and modules that do not need llama.cpp (`textstream`, `math`) build and test without it.
+Each module is a separate static library with its own `CMakeLists.txt`.
 
 | Module | Responsibility |
 |---|---|
-| `src/ai` | `IAIEngine` interface and `LlamaEngine`: init, tokenize, embed, streaming infer |
+| `src/cli` | Console application and interactive model setup |
+| `src/services` | `InferenceService`: task queue, worker thread, cancellation |
+| `src/ai` | `IAIEngine` interface and `LlamaEngine`: init, tokenize, embed, streaming inference |
 | `src/textstream` | `Accumulator`: turns raw token bytes into safe-to-display text |
-| `src/math` | Vector math |
-| `src/storage` | Document vector storage |
-| `src/assistant` | Llama 3 prompt formatting with control-marker neutralization, bounded telemetry comparison context |
-| `src/cli` | Console application |
+| `src/assistant` | Llama 3 prompt formatting with control-marker neutralization, bounded telemetry context |
+| `src/telemetry` | Local Race loading and deterministic lap metrics ([details](src/telemetry/README.md)) |
+| `src/configurator` | Hardware, backend and model inspection, configuration advice and validation |
+| `src/storage`, `src/math` | In-memory vector store and vector math (not used by the console) |
 
 ### Design notes
 
-- **One model, one engine.** The same model serves generation and embeddings. `llama_context` is not reentrant, so access is serialized with a mutex.
-- **Events instead of return values.** `infer()` returns nothing; every run ends with exactly one terminal event (`Done`, `Cancelled` or `Failed`). The callback runs on the thread that called `infer()`, so a UI must forward events to its own thread.
-- **No exceptions across the engine boundary.** Errors are values: `std::expected<T, EngineError>` for one-shot calls, a `Failed` event for streaming.
-- **Cooperative cancellation** through `std::stop_token`, checked between prompt chunks and between generated tokens.
-
-## Known limitations
-
-- The prompt template is hard-coded for Llama 3.
-- The engine parses special-token markers in the whole prompt. The console prompt formatter (`src/assistant`) rewrites every `<|` in user and data text to `< |`, so that text cannot form a marker.
-- The console is single-turn: each question is answered without history. Ctrl+C terminates the process; there is no in-console cancellation.
-- The vector store is in memory and is lost on exit.
-- Generation holds the engine lock, so embedding calls wait until it finishes.
+- **Events instead of return values.** Every generation ends with exactly one terminal event (`Done`, `Cancelled` or `Failed`).
+- **No exceptions across the engine boundary.** Errors are values: `std::expected` for one-shot calls, a `Failed` event for streaming.
+- **Cooperative cancellation** through `std::stop_token`, checked between prompt chunks and generated tokens.
