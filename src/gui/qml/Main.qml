@@ -6,6 +6,7 @@ ApplicationWindow {
     id: window
 
     required property QtObject chat // gui::ChatBridge, set by main.cpp
+    required property QtObject telemetry // gui::TelemetryController, set by main.cpp
 
     width: 1280
     height: 800

@@ -13,3 +13,13 @@ set_tests_properties(gui.bridge PROPERTIES
     LABELS unit
     TIMEOUT 60
     ENVIRONMENT_MODIFICATION "${f1_gui_test_environment}")
+
+qt_add_executable(f1_gui_telemetry_tests TelemetryControllerTests.cpp)
+target_compile_features(f1_gui_telemetry_tests PRIVATE cxx_std_23)
+target_link_libraries(f1_gui_telemetry_tests PRIVATE f1_gui_core Qt6::Test f1_warnings)
+
+add_test(NAME gui.telemetry COMMAND f1_gui_telemetry_tests)
+set_tests_properties(gui.telemetry PROPERTIES
+    LABELS unit
+    TIMEOUT 60
+    ENVIRONMENT_MODIFICATION "${f1_gui_test_environment}")

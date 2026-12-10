@@ -3,6 +3,7 @@
 #include "configurator/BackendInspector.hpp"
 #include "configurator/HardwareInspector.hpp"
 #include "gui/ChatBridge.hpp"
+#include "gui/TelemetryController.hpp"
 
 #include <QCoreApplication>
 #include <QGuiApplication>
@@ -129,8 +130,13 @@ int main(int argc, char* argv[])
     gui::ChatBridge chat(make_engine_loader(arguments->model), model_display_name(arguments->model));
     QObject::connect(&app, &QCoreApplication::aboutToQuit, &chat, [&chat] { chat.shutdown(); });
 
+    gui::TelemetryController telemetry(arguments->race);
+    QObject::connect(&app, &QCoreApplication::aboutToQuit, &telemetry, [&telemetry] { telemetry.shutdown(); });
+    QObject::connect(&telemetry, &gui::TelemetryController::comparisonChanged, &chat, &gui::ChatBridge::setContext);
+
     QQmlApplicationEngine engine;
-    engine.setInitialProperties({{QStringLiteral("chat"), QVariant::fromValue(&chat)}});
+    engine.setInitialProperties({{QStringLiteral("chat"), QVariant::fromValue(&chat)},
+                                 {QStringLiteral("telemetry"), QVariant::fromValue(&telemetry)}});
     QObject::connect(
         &engine, &QQmlApplicationEngine::objectCreationFailed, &app, [] { QCoreApplication::exit(1); },
         Qt::QueuedConnection);
