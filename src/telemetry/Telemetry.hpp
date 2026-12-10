@@ -110,6 +110,11 @@ enum class DiagnosticCode
     FirstLapAnomaly,
 };
 
+/// Returns the enumerator name, e.g. "MissingFile". Never empty.
+auto to_string(ErrorCode code) -> std::string_view;
+/// Returns the enumerator name, e.g. "SamplingGap". Never empty.
+auto to_string(DiagnosticCode code) -> std::string_view;
+
 struct Diagnostic
 {
     DiagnosticCode code;

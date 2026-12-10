@@ -97,14 +97,25 @@ F1Pulse/model/Meta-Llama-3.1-8B-Instruct-Q4_K_M.gguf
 ### Run options
 
 ```
-f1_pulse [path/to/model.gguf]
+f1_pulse [path/to/model.gguf] [--race <dir>] [--help]
 ```
+
+`--race` selects the local Race directory. The default is `data/raw/tracinginsights/2024/British Grand Prix/Race` in the source tree, as described in [data/README.md](data/README.md). The console loads the Race telemetry before the model. If the directory is missing or invalid, it prints the path, the error code, file and field, and exits with status 1 without loading the model. `--help` prints the usage to standard output and exits with status 0. `--race` without a value, an unknown `--` option, or a second model path prints the usage to standard error and exits with status 1.
+
+At startup the console prints the HAM vs VER lap 3 comparison that the model receives as its only data.
 
 Run without an argument in a terminal to open model setup. Enter the model path as written on disk or press Enter for the default. Review the proposed context, threads, CPU or full-GPU mode, and memory reserves. Choose **Accept**, **Edit**, or **Quit**. End of input also cancels setup. A load failure offers reconfiguration and requires a new confirmation before retrying.
 
 Pass a positional model path to use the validated automatic profile and skip the setup prompts. Quote shell arguments that contain spaces. With redirected input or output and no positional path, the console uses the default model path. Windows accepts Unicode through native positional arguments. Interactive path entry depends on the console host's UTF-8 support.
 
-After the model loads, type your question and press Enter. Type `exit` to quit.
+After the model loads, type your question and press Enter. The answer streams as it is generated.
+
+- Each question is answered on its own, without chat history. The model receives only the grounding rules, the comparison and the question.
+- `/context` prints the comparison again.
+- `exit` or end of input (Ctrl+D on Linux, Ctrl+Z then Enter on Windows) quits. Input piped from a file with CRLF line endings works too.
+- Questions longer than 4096 bytes are refused.
+- Ctrl+C terminates the process. There is no in-console cancellation.
+- The prompt uses the Llama 3.x Instruct template only.
 
 ### Setup limits
 
@@ -113,7 +124,7 @@ After the model loads, type your question and press Enter. Type `exit` to quit.
 - Windows setup checks the drive mapping and parent directories by pathname and rejects reparse points on the final opened file. A concurrent local process with access to change a drive mapping or parent directory can redirect a later path lookup. This is an accepted v0.1 limitation. On both platforms, the engine reopens the model by pathname after inspection, so keep the path and file stable until loading finishes.
 - Budgets use available RAM and preserve OS headroom, including for full GPU offload. Linux also accounts for visible finite cgroup v2 limits. Windows RAM figures come from `GlobalMemoryStatusEx`. The same file-size estimate applies across supported contexts. Free memory can change before allocation, and successful inspection can still be followed by a load error.
 - Automatic context is the largest of 4096, 2048, and 1024 tokens within the model's training context. Manual requests can use any value from 1024 to 4096 within that limit. The requested value is preserved in `EngineConfig`. llama.cpp pads runtime context to a multiple of 256 tokens, so a request for 3000 can allocate 3072.
-- Setup allows up to eight threads and respects known effective logical CPU capacity. CPU and full GPU are the two offload choices. The existing chat loop requests up to 1024 generated tokens, so leave room for the prompt as well. A 1024-token context can report context overflow for a chat request.
+- Setup allows up to eight threads and respects known effective logical CPU capacity. CPU and full GPU are the two offload choices. The chat loop requests up to 512 generated tokens, and the grounding rules plus the comparison add about 2.3 KB of prompt text. A 1024-token context can report context overflow for a chat request.
 
 ## Optional GPU build (Vulkan)
 

@@ -14,13 +14,13 @@ Working today:
 - Text embeddings through the same loaded model
 - Error handling without exceptions (`std::expected` with typed error codes)
 - In-memory vector store with cosine similarity (placeholder for a real database)
-- Console chat with generation on a separate thread
+- Grounded console chat: single-turn questions about a deterministic HAM vs VER lap 3 comparison from a local Race recording, sent through the inference service
 - GPU acceleration through Vulkan (verified on Windows with a 12 GB GPU)
 - Modular CMake build for Windows and Linux, unit tests for the streaming layer
 
 Planned:
 
-- [ ] Inference service: task queue, worker thread, cancellation of the current task (the last piece before 0.1)
+- [x] Inference service: task queue, worker thread, cancellation of the current task
 - [ ] Telemetry ingestion from OpenF1
 - [ ] Embedded database (SQLite) instead of the in-memory store
 - [ ] RAG over telemetry
@@ -35,7 +35,7 @@ git clone --recurse-submodules <https://github.com/TheLagos/F1Pulse.git>
 cd F1Pulse
 ```
 
-Put a model into `model/` (default: Meta-Llama-3.1-8B-Instruct, Q4_K_M, about 5 GB), then:
+Put a model into `model/` (default: Meta-Llama-3.1-8B-Instruct, Q4_K_M, about 5 GB) and the local Race recording into `data/raw/` as described in [data/README.md](data/README.md), then:
 
 ```powershell
 # Windows (PowerShell)
@@ -51,6 +51,8 @@ cmake --build --preset linux-gcc-cpu
 ./build/linux-gcc-cpu/src/cli/f1_pulse
 ```
 
+The console prints the HAM vs VER lap 3 comparison, loads the model and answers questions about that data. Usage, `/context` and `exit`: [BUILD.md](BUILD.md#3-run-the-console-with-a-model).
+
 Prerequisites, Vulkan build, tests and troubleshooting: [BUILD.md](BUILD.md).
 
 ## Platform support
@@ -65,7 +67,7 @@ Prerequisites, Vulkan build, tests and troubleshooting: [BUILD.md](BUILD.md).
 ```
 cli          console chat (to be replaced by the Qt UI)
   |
-services     inference service / orchestrator        (planned)
+services     inference service (single worker, FIFO queue)
   |
 ai           IAIEngine interface, LlamaEngine (llama.cpp wrapper)
   |    \
@@ -82,6 +84,7 @@ Dependencies point only downwards. Each module is a separate static library with
 | `src/textstream` | `Accumulator`: turns raw token bytes into safe-to-display text |
 | `src/math` | Vector math |
 | `src/storage` | Document vector storage |
+| `src/assistant` | Llama 3 prompt formatting with control-marker neutralization, bounded telemetry comparison context |
 | `src/cli` | Console application |
 
 ### Design notes
@@ -94,6 +97,7 @@ Dependencies point only downwards. Each module is a separate static library with
 ## Known limitations
 
 - The prompt template is hard-coded for Llama 3.
-- Special-token markers are parsed in the whole prompt, including user text. Fine for a local console, but untrusted data must be filtered before it goes into prompts.
+- The engine parses special-token markers in the whole prompt. The console prompt formatter (`src/assistant`) rewrites every `<|` in user and data text to `< |`, so that text cannot form a marker.
+- The console is single-turn: each question is answered without history. Ctrl+C terminates the process; there is no in-console cancellation.
 - The vector store is in memory and is lost on exit.
 - Generation holds the engine lock, so embedding calls wait until it finishes.
