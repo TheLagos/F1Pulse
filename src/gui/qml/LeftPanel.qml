@@ -3,12 +3,14 @@ import QtQuick.Controls
 import QtQuick.Controls.Material
 import QtQuick.Layouts
 
-// Header, selectors, per-driver timing cards with gaps, telemetry summary and data warnings (TASK-007 §4.2).
+// Chat toggle, selectors, per-driver timing cards with gaps, telemetry summary and data warnings (TASK-007 §4.2).
 // Every value is a string formatted by TelemetryController; nothing is computed here.
 Rectangle {
     id: root
 
     required property TelemetryController telemetry
+    property bool chatOpen // shown on the chat toggle; the window owns the state
+    signal chatToggled()
 
     readonly property bool raceLoaded: telemetry.drivers.length > 0
     readonly property bool hasView: telemetry.state === TelemetryController.Ready
@@ -182,31 +184,35 @@ Rectangle {
     ColumnLayout {
         anchors.fill: parent
         anchors.margins: 16
-        spacing: 12
+        spacing: 8
 
-        // ---- header --------------------------------------------------------------------
+        // ---- header: panel toggles (room for a settings button beside the chat toggle) -------
         RowLayout {
             Layout.fillWidth: true
-            spacing: 10
+            spacing: 8
 
-            Image {
-                Layout.preferredHeight: 28
-                Layout.preferredWidth: 28 * sourceSize.width / Math.max(1, sourceSize.height)
-                source: "assets/logo_light.png"
-                fillMode: Image.PreserveAspectFit
-                smooth: true
-                mipmap: true
+            Button {
+                flat: true
+                topInset: 0
+                bottomInset: 0
+                implicitHeight: 32
+                topPadding: 6
+                bottomPadding: 6
+                leftPadding: 8
+                rightPadding: 12
+                text: qsTr("Chat")
+                icon.source: "assets/chat.png"
+                icon.color: "transparent" // keep the icon's own colours
+                icon.width: 20
+                icon.height: 20
+                highlighted: root.chatOpen
+                onClicked: root.chatToggled()
+                ToolTip.visible: hovered
+                ToolTip.delay: 600
+                ToolTip.text: root.chatOpen ? qsTr("Close the chat panel") : qsTr("Open the chat panel")
             }
 
-            Label {
-                Layout.fillWidth: true
-                text: root.telemetry.sourceLine
-                color: Theme.textPrimary
-                font.pixelSize: 12
-                wrapMode: Text.Wrap
-                maximumLineCount: 2
-                elide: Text.ElideRight
-            }
+            Item { Layout.fillWidth: true }
         }
 
         // ---- selectors -----------------------------------------------------------------
@@ -214,7 +220,7 @@ Rectangle {
             Layout.fillWidth: true
             columns: 2
             columnSpacing: 10
-            rowSpacing: 6
+            rowSpacing: 4
 
             Label { text: qsTr("Driver A"); color: Theme.driverA; font.pixelSize: 13 }
             Selector {
@@ -364,7 +370,7 @@ Rectangle {
             ToolTip.text: root.telemetry.warnings.join("\n")
         }
 
-        // ---- decorative track outline: only the space left over, hidden below 140 px ---------------
+        // ---- decorative track outline: only the space left over, hidden below 140 px -----------
         Item {
             id: trackSlot
             Layout.fillWidth: true
@@ -381,6 +387,19 @@ Rectangle {
                 smooth: true
                 mipmap: true
             }
+        }
+
+        // ---- race name, pinned to the bottom; the data revision is in the tooltip ---------------
+        Label {
+            Layout.fillWidth: true
+            text: root.telemetry.raceTitle
+            color: Theme.textSecondary
+            font.pixelSize: 12
+            elide: Text.ElideRight
+
+            HoverHandler { id: raceHover }
+            ToolTip.visible: raceHover.hovered
+            ToolTip.text: root.telemetry.sourceLine
         }
     }
 }

@@ -9,6 +9,8 @@ ApplicationWindow {
     required property ChatBridge chat // set by main.cpp
     required property TelemetryController telemetry // set by main.cpp
 
+    property bool chatOpen: false
+
     width: 1280
     height: 800
     minimumWidth: 1024
@@ -28,6 +30,8 @@ ApplicationWindow {
             Layout.preferredWidth: 280
             Layout.fillHeight: true
             telemetry: window.telemetry
+            chatOpen: window.chatOpen
+            onChatToggled: window.chatOpen = !window.chatOpen
         }
 
         Rectangle {
@@ -38,6 +42,21 @@ ApplicationWindow {
 
         ChartsPanel {
             Layout.fillWidth: true
+            Layout.fillHeight: true
+            telemetry: window.telemetry
+        }
+
+        // The chat panel takes its width from the charts while open; nothing overlaps.
+        Rectangle {
+            visible: window.chatOpen
+            Layout.preferredWidth: 1
+            Layout.fillHeight: true
+            color: Theme.divider
+        }
+
+        ChatPanel {
+            visible: window.chatOpen
+            Layout.preferredWidth: 320
             Layout.fillHeight: true
             telemetry: window.telemetry
         }

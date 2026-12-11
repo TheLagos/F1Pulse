@@ -24,6 +24,7 @@ using RaceOutcome = std::expected<SessionPtr, std::string>;
 using LapOutcome = std::expected<LapView, std::string>;
 
 constexpr auto unavailable = "unavailable";
+constexpr std::string_view race_title = "2024 British GP · Race";
 
 auto to_qstring(std::string_view text) -> QString
 {
@@ -336,7 +337,12 @@ auto TelemetryController::errorText() const -> QString
 auto TelemetryController::sourceLine() const -> QString
 {
     const auto revision = std::string_view(telemetry::RaceSource::declared_revision).substr(0, 7);
-    return to_qstring(std::format("2024 British GP · Race · {}", revision));
+    return to_qstring(std::format("{} · {}", race_title, revision));
+}
+
+auto TelemetryController::raceTitle() const -> QString
+{
+    return to_qstring(race_title);
 }
 
 auto TelemetryController::drivers() const -> QStringList

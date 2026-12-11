@@ -44,6 +44,7 @@ class TelemetryController final : public QObject
     Q_PROPERTY(State state READ state NOTIFY stateChanged)
     Q_PROPERTY(QString errorText READ errorText NOTIFY stateChanged)
     Q_PROPERTY(QString sourceLine READ sourceLine NOTIFY raceChanged)
+    Q_PROPERTY(QString raceTitle READ raceTitle NOTIFY raceChanged)
     Q_PROPERTY(QStringList drivers READ drivers NOTIFY raceChanged)
     Q_PROPERTY(QVariantList laps READ laps NOTIFY selectionChanged)
     Q_PROPERTY(QString driverA READ driverA NOTIFY selectionChanged)
@@ -82,6 +83,8 @@ class TelemetryController final : public QObject
     auto state() const -> State;
     auto errorText() const -> QString;
     auto sourceLine() const -> QString;
+    /// The race name shown in the panel; sourceLine() adds the data revision.
+    auto raceTitle() const -> QString;
     auto drivers() const -> QStringList;
     auto laps() const -> QVariantList;
     auto driverA() const -> QString;

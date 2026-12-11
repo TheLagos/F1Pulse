@@ -13,8 +13,13 @@ target_link_libraries(f1_gui_core
     PRIVATE f1::assistant f1_warnings)
 
 qt_add_executable(f1_pulse_gui main.cpp)
+if(WIN32)
+    target_sources(f1_pulse_gui PRIVATE f1_pulse_gui.rc) # executable icon
+endif()
+# Window and taskbar icon, set with QGuiApplication::setWindowIcon from :/assets/logo.png.
+qt_add_resources(f1_pulse_gui "app_icon" PREFIX "/" FILES assets/logo.png)
 
-set(f1_gui_qml_files qml/Main.qml qml/Theme.qml qml/LeftPanel.qml qml/ChartsPanel.qml)
+set(f1_gui_qml_files qml/Main.qml qml/Theme.qml qml/LeftPanel.qml qml/ChartsPanel.qml qml/ChatPanel.qml)
 set_source_files_properties(qml/Theme.qml PROPERTIES QT_QML_SINGLETON_TYPE TRUE)
 # Serve every QML file from the module root so they share one implicit import.
 foreach(qml_file IN LISTS f1_gui_qml_files)
@@ -23,7 +28,7 @@ foreach(qml_file IN LISTS f1_gui_qml_files)
 endforeach()
 
 # Images ship inside the executable, served as assets/<name> next to the QML files.
-set(f1_gui_assets qml/assets/logo_light.png qml/assets/track_silverstone_light.png)
+set(f1_gui_assets qml/assets/chat.png qml/assets/track_silverstone_light.png)
 foreach(asset IN LISTS f1_gui_assets)
     get_filename_component(asset_name "${asset}" NAME)
     set_source_files_properties(${asset} PROPERTIES QT_RESOURCE_ALIAS assets/${asset_name})

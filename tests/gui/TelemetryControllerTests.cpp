@@ -113,6 +113,7 @@ void TelemetryControllerTests::loadsRaceAndShowsDefaultComparison()
     QCOMPARE(controller.lap(), 3);
     QCOMPARE(controller.laps(), (QVariantList{3, 4}));
     QVERIFY(controller.sourceLine().startsWith(QStringLiteral("2024 British GP · Race · d1543a7")));
+    QCOMPARE(controller.raceTitle(), QStringLiteral("2024 British GP · Race"));
 
     const auto timing = controller.timingRows();
     QCOMPARE(timing.size(), 4);
