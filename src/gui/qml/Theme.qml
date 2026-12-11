@@ -16,4 +16,5 @@ QtObject {
     readonly property color deltaLoss: "#F85149"
     readonly property color grid: "#1E232D"
     readonly property color cursor: Qt.rgba(0.902, 0.929, 0.953, 0.4) // textPrimary at 40% opacity
+    readonly property color shadow: Qt.rgba(0, 0, 0, 0.35) // drawer edge shadow
 }

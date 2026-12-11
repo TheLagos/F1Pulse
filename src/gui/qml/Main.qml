@@ -9,8 +9,6 @@ ApplicationWindow {
     required property ChatBridge chat // set by main.cpp
     required property TelemetryController telemetry // set by main.cpp
 
-    property bool chatOpen: false
-
     width: 1280
     height: 800
     minimumWidth: 1024
@@ -30,8 +28,8 @@ ApplicationWindow {
             Layout.preferredWidth: 280
             Layout.fillHeight: true
             telemetry: window.telemetry
-            chatOpen: window.chatOpen
-            onChatToggled: window.chatOpen = !window.chatOpen
+            chatOpen: chatDrawer.visible
+            onChatToggled: chatDrawer.visible ? chatDrawer.close() : chatDrawer.open()
         }
 
         Rectangle {
@@ -45,19 +43,52 @@ ApplicationWindow {
             Layout.fillHeight: true
             telemetry: window.telemetry
         }
+    }
 
-        // The chat panel takes its width from the charts while open; nothing overlaps.
-        Rectangle {
-            visible: window.chatOpen
-            Layout.preferredWidth: 1
-            Layout.fillHeight: true
-            color: Theme.divider
+    // Chat slides in over the charts; the layout never resizes. Non-modal: the uncovered charts stay
+    // interactive. Closed by the chat toggle or Esc, not by clicks outside.
+    Drawer {
+        id: chatDrawer
+
+        edge: Qt.RightEdge
+        width: 320
+        height: window.height
+        modal: false
+        dim: false
+        dragMargin: 0 // no accidental swipe-open from the charts' right edge
+        closePolicy: Popup.CloseOnEscape
+        focus: true
+        padding: 0
+
+        background: Item {
+            // Soft shadow along the left edge, outside the panel.
+            Rectangle {
+                anchors.right: parent.left
+                width: 12
+                height: parent.height
+                gradient: Gradient {
+                    orientation: Gradient.Horizontal
+                    GradientStop { position: 0.0; color: "transparent" }
+                    GradientStop { position: 1.0; color: Theme.shadow }
+                }
+            }
+
+            Rectangle {
+                anchors.fill: parent
+                color: Qt.rgba(Theme.panel.r, Theme.panel.g, Theme.panel.b, 0.95)
+            }
+
+            // Takes hover, presses and wheel under the drawer so the charts beneath do not react.
+            MouseArea {
+                anchors.fill: parent
+                hoverEnabled: true
+                acceptedButtons: Qt.AllButtons
+                onWheel: wheel => wheel.accepted = true
+            }
         }
 
-        ChatPanel {
-            visible: window.chatOpen
-            Layout.preferredWidth: 320
-            Layout.fillHeight: true
+        contentItem: ChatPanel {
+            color: "transparent" // the drawer background supplies the panel colour
             telemetry: window.telemetry
         }
     }

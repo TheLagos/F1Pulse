@@ -207,9 +207,6 @@ Rectangle {
                 icon.height: 20
                 highlighted: root.chatOpen
                 onClicked: root.chatToggled()
-                ToolTip.visible: hovered
-                ToolTip.delay: 600
-                ToolTip.text: root.chatOpen ? qsTr("Close the chat panel") : qsTr("Open the chat panel")
             }
 
             Item { Layout.fillWidth: true }
