@@ -225,6 +225,21 @@ auto delta_sign(std::optional<double> seconds) -> int
     return millis < 0 ? -1 : (millis > 0 ? 1 : 0);
 }
 
+/// Unsigned size of an A-B delta for the gap display: "0.300", "=" when it rounds to ±0.000, or unavailable.
+/// The faster driver is told by delta_sign(); the signed value stays in "delta" and in the chat context.
+auto gap_magnitude(std::optional<double> seconds) -> QString
+{
+    if (!finite(seconds))
+    {
+        return QString::fromLatin1(unavailable);
+    }
+    if (delta_sign(seconds) == 0)
+    {
+        return QStringLiteral("=");
+    }
+    return fixed(std::abs(*seconds), 3);
+}
+
 auto timing_row(const QString& label, std::optional<double> a, std::optional<double> b, std::optional<double> delta,
                 bool as_lap_time) -> QVariantMap
 {
@@ -232,7 +247,8 @@ auto timing_row(const QString& label, std::optional<double> a, std::optional<dou
             {QStringLiteral("a"), as_lap_time ? lap_time(a) : fixed(a, 3)},
             {QStringLiteral("b"), as_lap_time ? lap_time(b) : fixed(b, 3)},
             {QStringLiteral("delta"), signed_delta(delta)},
-            {QStringLiteral("sign"), delta_sign(delta)}};
+            {QStringLiteral("sign"), delta_sign(delta)},
+            {QStringLiteral("gap"), gap_magnitude(delta)}};
 }
 
 auto summary_row(const QString& label, const QString& a, const QString& b, const QString& hint) -> QVariantMap

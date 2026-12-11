@@ -22,11 +22,19 @@ foreach(qml_file IN LISTS f1_gui_qml_files)
     set_source_files_properties(${qml_file} PROPERTIES QT_RESOURCE_ALIAS ${qml_name})
 endforeach()
 
+# Images ship inside the executable, served as assets/<name> next to the QML files.
+set(f1_gui_assets qml/assets/logo_light.png qml/assets/track_silverstone_light.png)
+foreach(asset IN LISTS f1_gui_assets)
+    get_filename_component(asset_name "${asset}" NAME)
+    set_source_files_properties(${asset} PROPERTIES QT_RESOURCE_ALIAS assets/${asset_name})
+endforeach()
+
 qt_add_qml_module(f1_pulse_gui
     URI F1Pulse
     VERSION 1.0
     SOURCES TraceChart.hpp TraceChart.cpp QmlTypes.hpp
-    QML_FILES ${f1_gui_qml_files})
+    QML_FILES ${f1_gui_qml_files}
+    RESOURCES ${f1_gui_assets})
 
 target_compile_features(f1_pulse_gui PRIVATE cxx_std_23)
 target_link_libraries(f1_pulse_gui PRIVATE

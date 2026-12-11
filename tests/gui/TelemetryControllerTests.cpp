@@ -122,6 +122,8 @@ void TelemetryControllerTests::loadsRaceAndShowsDefaultComparison()
     QCOMPARE(row(timing, 0).value(QStringLiteral("sign")).toInt(), -1);
     QCOMPARE(row(timing, 2).value(QStringLiteral("delta")).toString(), QStringLiteral("+0.000"));
     QCOMPARE(row(timing, 2).value(QStringLiteral("sign")).toInt(), 0);
+    QCOMPARE(row(timing, 0).value(QStringLiteral("gap")).toString(), QStringLiteral("2.000"));
+    QCOMPARE(row(timing, 2).value(QStringLiteral("gap")).toString(), QStringLiteral("="));
 
     const auto summary = controller.summaryRows();
     QCOMPARE(summary.size(), 4);
@@ -273,12 +275,14 @@ void TelemetryControllerTests::localRaceMatchesCliContext()
     const QStringList expected_a{"1:31.716", "29.287", "37.133", "25.296"};
     const QStringList expected_b{"1:32.200", "29.672", "37.216", "25.312"};
     const QStringList expected_delta{"-0.484", "-0.385", "-0.083", "-0.016"};
+    const QStringList expected_gap{"0.484", "0.385", "0.083", "0.016"};
     for (qsizetype i = 0; i < 4; ++i)
     {
         QCOMPARE(row(timing, i).value(QStringLiteral("a")).toString(), expected_a.at(i));
         QCOMPARE(row(timing, i).value(QStringLiteral("b")).toString(), expected_b.at(i));
         QCOMPARE(row(timing, i).value(QStringLiteral("delta")).toString(), expected_delta.at(i));
         QCOMPARE(row(timing, i).value(QStringLiteral("sign")).toInt(), -1);
+        QCOMPARE(row(timing, i).value(QStringLiteral("gap")).toString(), expected_gap.at(i));
     }
 
     const auto summary = controller.summaryRows();
