@@ -126,6 +126,39 @@ After the model loads, type your question and press Enter. The answer streams as
 - Automatic context is the largest of 4096, 2048, and 1024 tokens within the model's training context. Manual requests can use any value from 1024 to 4096 within that limit. The requested value is preserved in `EngineConfig`. llama.cpp pads runtime context to a multiple of 256 tokens, so a request for 3000 can allocate 3072.
 - Setup allows up to eight threads and respects known effective logical CPU capacity. CPU and full GPU are the two offload choices. The chat loop requests up to 512 generated tokens, and the grounding rules plus the comparison add about 2.3 KB of prompt text. A 1024-token context can report context overflow for a chat request.
 
+## 4. Run the desktop app (Windows)
+
+The Qt Quick desktop app is optional and builds only with `F1_BUILD_GUI=ON`. It needs the Qt 6.8 LTS kit for MSVC (`msvc2022_64`). Point `F1_QT_DIR` at the kit for the configure step only:
+
+```powershell
+$env:F1_QT_DIR = 'C:\Qt\6.8.3\msvc2022_64'
+cmake --preset windows-msvc-gui
+cmake --build --preset windows-msvc-gui
+ctest --preset windows-msvc-gui
+```
+
+After every link, the build runs the kit's `windeployqt` (`--qmldir src/gui/qml --no-translations --no-system-d3d-compiler`). The Qt runtime is copied next to the executable, so `build\windows-msvc-gui\src\gui\Release` runs without Qt on `PATH` and without `F1_QT_DIR`. Configure with `-DF1_GUI_DEPLOY=OFF` to skip this step. The Microsoft Visual C++ runtime is not copied; it is already present wherever Visual Studio or the VC++ Redistributable is installed.
+
+Start the app in any of these ways:
+
+```powershell
+.\scripts\run-gui.ps1                                          # from the repository root
+.\build\windows-msvc-gui\src\gui\Release\f1_pulse_gui.exe      # from any directory
+```
+
+You can also double-click `f1_pulse_gui.exe` in Explorer.
+
+```
+f1_pulse_gui [path/to/model.gguf] [--race <dir>]
+```
+
+- **Model:** the default is `model\Llama-3.2-3B-Instruct-Q4_K_M.gguf`. A positional GGUF path overrides it.
+- **Race:** the default is `data\raw\tracinginsights\2024\British Grand Prix\Race`. `--race <dir>` overrides it.
+- **Lookup:** the defaults do not depend on the working directory. The app searches upward from the executable's folder for `model\Llama-3.2-3B-Instruct-Q4_K_M.gguf` and for the Race directory. If not found, it uses the source tree it was built from. Explicit relative paths are relative to the working directory.
+- **Errors:** missing or invalid race data or model files open an error dialog with the path and the reason. The telemetry view works without a model. A usage error opens a message box.
+
+The race loads first and shows HAM vs VER lap 3. The model loads in the background; closing the window during the load waits for it to finish.
+
 ## Optional GPU build (Vulkan)
 
 The backend is chosen at **build time**. A Vulkan build can propose full offload when ggml exposes one verified dedicated device with trustworthy free VRAM and both RAM and VRAM budgets fit. Shared memory, ambiguous device identity, or unavailable memory readings lead to CPU mode. The Vulkan check matches the ggml device by PCI identity and uses the driver's memory budget extension.

@@ -170,6 +170,8 @@ class Session
   public:
     auto source() const -> const RaceSource&;
     auto drivers() const -> const std::map<std::string, Driver, std::less<>>&;
+    /// Lap numbers recorded for `driver_code` in the shared timing table, ascending; empty for an unknown driver.
+    auto lap_numbers(std::string_view driver_code) const -> std::vector<int>;
 
   private:
     Session() = default;
@@ -227,4 +229,33 @@ struct LapComparison
 /// Borrows at least one input for the call. Two inputs must identify the same local lap.
 auto analyze_lap(const Lap* lap, const TelemetryTrace* trace) -> Result<LapMetrics>;
 auto compare_laps(const LapMetrics& a, const LapMetrics& b) -> LapComparison;
+
+/// One telemetry channel along the lap distance. `distance_m` is strictly increasing and parallel to `value`.
+struct DistanceSeries
+{
+    std::vector<double> distance_m;
+    std::vector<double> value;
+    std::size_t dropped{}; // samples not kept, see distance_series()
+};
+
+enum class Channel
+{
+    Speed,    // km/h
+    Throttle, // percent
+    Brake,    // 0 = off, 1 = on
+};
+
+/// Keeps the samples whose distance and channel value are present, whose distance is finite and non-negative, and
+/// whose distance is strictly greater than the last kept one; counts every other sample in `dropped`. Raw traces are
+/// never assumed to be monotonic.
+auto distance_series(const TelemetryTrace& trace, Channel channel) -> DistanceSeries;
+
+enum class Lookup
+{
+    Linear, // interpolate between neighbouring samples (speed, throttle)
+    Step,   // last sample at or before the distance (brake)
+};
+
+/// Value of `series` at `distance_m`; nullopt on an empty series or outside [first, last] distance.
+auto value_at(const DistanceSeries& series, double distance_m, Lookup lookup) -> std::optional<double>;
 } // namespace f1_pulse::telemetry

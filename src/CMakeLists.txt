@@ -8,3 +8,7 @@ add_subdirectory(ai)
 add_subdirectory(configurator)
 add_subdirectory(services)
 add_subdirectory(cli)
+
+if(F1_BUILD_GUI)
+    add_subdirectory(gui)
+endif()

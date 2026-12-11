@@ -54,6 +54,15 @@
       }
     },
     {
+      "name": "windows-msvc-gui",
+      "displayName": "Windows MSVC, CPU, Qt desktop app",
+      "inherits": "windows-msvc-cpu",
+      "cacheVariables": {
+        "F1_BUILD_GUI": "ON",
+        "CMAKE_PREFIX_PATH": "$env{F1_QT_DIR}"
+      }
+    },
+    {
       "name": "windows-msvc-vulkan",
       "displayName": "Windows MSVC, Vulkan",
       "inherits": "windows-msvc-base",
@@ -85,6 +94,11 @@
       "configuration": "Release"
     },
     {
+      "name": "windows-msvc-gui",
+      "configurePreset": "windows-msvc-gui",
+      "configuration": "Release"
+    },
+    {
       "name": "windows-msvc-vulkan",
       "configurePreset": "windows-msvc-vulkan",
       "configuration": "Release"
@@ -110,6 +124,12 @@
       "name": "windows-msvc-cpu",
       "inherits": "test-base",
       "configurePreset": "windows-msvc-cpu",
+      "configuration": "Release"
+    },
+    {
+      "name": "windows-msvc-gui",
+      "inherits": "test-base",
+      "configurePreset": "windows-msvc-gui",
       "configuration": "Release"
     },
     {

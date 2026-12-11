@@ -15,6 +15,7 @@ set_property(CACHE F1_GPU_BACKEND PROPERTY STRINGS CPU VULKAN CUDA METAL)
 
 option(F1_BUILD_TESTS "Build F1Pulse tests" OFF)
 option(F1_WARNINGS_AS_ERRORS "Treat compiler warnings in F1Pulse code as errors" OFF)
+option(F1_BUILD_GUI "Build the Qt Quick desktop application (requires Qt 6.8)" OFF)
 
 list(APPEND CMAKE_MODULE_PATH "${PROJECT_SOURCE_DIR}/cmake")
 
@@ -59,6 +60,15 @@ if(F1_BUILD_TESTS)
     add_library(f1_doctest INTERFACE)
     add_library(doctest::doctest ALIAS f1_doctest)
     target_include_directories(f1_doctest SYSTEM INTERFACE "${PROJECT_SOURCE_DIR}/third_party/doctest")
+endif()
+
+# ---------------------------------------------------------------------------
+# Qt (optional). Only src/gui and tests/gui use it; the core never links Qt.
+# qt_standard_project_setup() is called in those directories only, so AUTOMOC
+# and friends stay off for every other target.
+# ---------------------------------------------------------------------------
+if(F1_BUILD_GUI)
+    find_package(Qt6 6.8 REQUIRED COMPONENTS Quick QuickControls2 Concurrent Test)
 endif()
 
 add_subdirectory(src)
