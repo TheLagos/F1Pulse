@@ -51,6 +51,23 @@ if(MSVC)
         PROPERTIES GENERATED TRUE COMPILE_OPTIONS /wd4702)
 endif()
 
+# Windows: copy the Qt runtime next to f1_pulse_gui.exe after every link, so the build folder runs
+# without Qt on PATH (double-click or any shell).
+if(WIN32)
+    option(F1_GUI_DEPLOY "Run windeployqt after building f1_pulse_gui" ON)
+    if(F1_GUI_DEPLOY)
+        find_program(F1_WINDEPLOYQT windeployqt
+            HINTS "${QT6_INSTALL_PREFIX}/${QT6_INSTALL_BINS}" NO_DEFAULT_PATH REQUIRED)
+        add_custom_command(TARGET f1_pulse_gui POST_BUILD
+            COMMAND "${F1_WINDEPLOYQT}" $<IF:$<CONFIG:Debug>,--debug,--release>
+                --qmldir "${CMAKE_CURRENT_SOURCE_DIR}/qml"
+                --no-translations --no-system-d3d-compiler --verbose 0
+                "$<TARGET_FILE:f1_pulse_gui>"
+            COMMENT "Deploying the Qt runtime next to f1_pulse_gui.exe"
+            VERBATIM)
+    endif()
+endif()
+
 if(MSVC)
     set_target_properties(f1_pulse_gui PROPERTIES
         VS_DEBUGGER_WORKING_DIRECTORY "${PROJECT_SOURCE_DIR}"
