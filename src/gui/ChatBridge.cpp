@@ -100,6 +100,16 @@ auto ChatBridge::liveAnswer() const -> QString
     return m_live_answer;
 }
 
+auto ChatBridge::hasContext() const -> bool
+{
+    return !m_context.empty();
+}
+
+auto ChatBridge::contextLabel() const -> QString
+{
+    return m_context_label;
+}
+
 void ChatBridge::setContext(const QString& context, const QString& label)
 {
     if (m_shut_down)
@@ -108,6 +118,7 @@ void ChatBridge::setContext(const QString& context, const QString& label)
     }
     m_context = context.toStdString();
     m_context_label = label;
+    emit contextChanged();
     if (m_state == State::Busy)
     {
         // The abandoned request's remaining events carry an old id and are dropped in onEvent().

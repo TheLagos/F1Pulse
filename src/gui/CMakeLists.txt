@@ -14,7 +14,7 @@ target_link_libraries(f1_gui_core
 
 qt_add_executable(f1_pulse_gui main.cpp)
 
-set(f1_gui_qml_files qml/Main.qml qml/Theme.qml)
+set(f1_gui_qml_files qml/Main.qml qml/Theme.qml qml/LeftPanel.qml qml/ChartsPanel.qml)
 set_source_files_properties(qml/Theme.qml PROPERTIES QT_QML_SINGLETON_TYPE TRUE)
 # Serve every QML file from the module root so they share one implicit import.
 foreach(qml_file IN LISTS f1_gui_qml_files)
@@ -25,6 +25,7 @@ endforeach()
 qt_add_qml_module(f1_pulse_gui
     URI F1Pulse
     VERSION 1.0
+    SOURCES TraceChart.hpp TraceChart.cpp QmlTypes.hpp
     QML_FILES ${f1_gui_qml_files})
 
 target_compile_features(f1_pulse_gui PRIVATE cxx_std_23)
@@ -35,6 +36,20 @@ target_compile_definitions(f1_pulse_gui PRIVATE
     F1_DEFAULT_RACE_DIR="${PROJECT_SOURCE_DIR}/data/raw/tracinginsights/2024/British Grand Prix/Race")
 
 set_target_properties(f1_pulse_gui PROPERTIES WIN32_EXECUTABLE TRUE)
+
+# MSVC reports C4702 (unreachable code) inside Qt's own header templates (qmetatype.h, qvariant.h,
+# qjsengine.h) when optimizing the C++ that qmlcachegen generates from QML files. Silence that one warning
+# in those generated files only; every hand-written source keeps the full f1_warnings set.
+if(MSVC)
+    set(f1_gui_generated_sources "")
+    foreach(qml_file IN LISTS f1_gui_qml_files)
+        get_filename_component(qml_stem "${qml_file}" NAME_WE)
+        list(APPEND f1_gui_generated_sources
+            "${CMAKE_CURRENT_BINARY_DIR}/.rcc/qmlcache/f1_pulse_gui_qml/${qml_stem}_qml.cpp")
+    endforeach()
+    set_source_files_properties(${f1_gui_generated_sources} TARGET_DIRECTORY f1_pulse_gui
+        PROPERTIES GENERATED TRUE COMPILE_OPTIONS /wd4702)
+endif()
 
 if(MSVC)
     set_target_properties(f1_pulse_gui PROPERTIES

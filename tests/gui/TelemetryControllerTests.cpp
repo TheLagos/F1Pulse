@@ -96,6 +96,7 @@ class TelemetryControllerTests final : public QObject
     void lapListFollowsDriverA();
     void raceErrorSetsRaceErrorState();
     void shutdownDropsLaterResults();
+    void localRaceMatchesCliContext();
 };
 
 void TelemetryControllerTests::loadsRaceAndShowsDefaultComparison()
@@ -129,6 +130,7 @@ void TelemetryControllerTests::loadsRaceAndShowsDefaultComparison()
     const auto speed = controller.speedSeries().value<ChartSeries>();
     QVERIFY(speed.a && speed.b);
     QCOMPARE(speed.a->distance_m.size(), std::size_t{3});
+    QCOMPARE(controller.lapDistance(), 40.0);
 
     // The chat was cleared on selection, then received the new context.
     QVERIFY(!comparisons.isEmpty());
@@ -179,6 +181,7 @@ void TelemetryControllerTests::lapErrorSetsErrorState()
     QVERIFY(controller.errorText().contains(QStringLiteral("InvalidJson")));
     QVERIFY(controller.timingRows().isEmpty());
     QVERIFY(!controller.speedSeries().isValid());
+    QCOMPARE(controller.lapDistance(), 0.0);
     QCOMPARE(comparisons.count(), 1);
     QVERIFY(comparisons.at(0).at(0).toString().isEmpty()); // the chat has no context for a failed lap
 }
@@ -248,6 +251,52 @@ void TelemetryControllerTests::shutdownDropsLaterResults()
     QVERIFY(controller.timingRows().isEmpty());
     controller.select(QStringLiteral("HAM"), QStringLiteral("VER"), 3); // ignored after shutdown
     QCOMPARE(controller.state(), State::Closed);
+}
+
+// Local data only, like telemetry's local_smoke suite: set F1_TELEMETRY_RACE_ROOT to the British GP Race directory.
+// Expected values are the CLI context for HAM minus VER lap 3 (assistant::build_comparison_context).
+void TelemetryControllerTests::localRaceMatchesCliContext()
+{
+    const auto root = qEnvironmentVariable("F1_TELEMETRY_RACE_ROOT");
+    if (root.isEmpty())
+    {
+        QSKIP("F1_TELEMETRY_RACE_ROOT is not set");
+    }
+    TelemetryController controller(std::filesystem::path(root.toStdWString()));
+    QTRY_COMPARE_WITH_TIMEOUT(controller.state(), State::Ready, 20000);
+    QCOMPARE(controller.driverA(), QStringLiteral("HAM"));
+    QCOMPARE(controller.driverB(), QStringLiteral("VER"));
+    QCOMPARE(controller.lap(), 3);
+
+    const auto timing = controller.timingRows();
+    QCOMPARE(timing.size(), 4);
+    const QStringList expected_a{"1:31.716", "29.287", "37.133", "25.296"};
+    const QStringList expected_b{"1:32.200", "29.672", "37.216", "25.312"};
+    const QStringList expected_delta{"-0.484", "-0.385", "-0.083", "-0.016"};
+    for (qsizetype i = 0; i < 4; ++i)
+    {
+        QCOMPARE(row(timing, i).value(QStringLiteral("a")).toString(), expected_a.at(i));
+        QCOMPARE(row(timing, i).value(QStringLiteral("b")).toString(), expected_b.at(i));
+        QCOMPARE(row(timing, i).value(QStringLiteral("delta")).toString(), expected_delta.at(i));
+        QCOMPARE(row(timing, i).value(QStringLiteral("sign")).toInt(), -1);
+    }
+
+    const auto summary = controller.summaryRows();
+    const QStringList summary_a{"310.0 km/h", "71.6 %", "15.7 %", "100.0 %"};
+    const QStringList summary_b{"298.0 km/h", "70.7 %", "15.6 %", "100.0 %"};
+    for (qsizetype i = 0; i < 4; ++i)
+    {
+        QCOMPARE(row(summary, i).value(QStringLiteral("a")).toString(), summary_a.at(i));
+        QCOMPARE(row(summary, i).value(QStringLiteral("b")).toString(), summary_b.at(i));
+    }
+    QVERIFY(controller.warnings().isEmpty());   // both laps: clean timing, full coverage, no diagnostics
+    QVERIFY(controller.lapDistance() > 5000.0); // Silverstone is about 5.9 km
+
+    // The opening lap is not clean timing for either driver, so it feeds the warning badge.
+    controller.select(QStringLiteral("HAM"), QStringLiteral("VER"), 1);
+    QTRY_COMPARE_WITH_TIMEOUT(controller.state(), State::Ready, 20000);
+    qInfo().noquote() << "lap 1 warnings:" << controller.warnings().join(QStringLiteral(" | "));
+    QVERIFY(!controller.warnings().isEmpty());
 }
 
 QTEST_GUILESS_MAIN(TelemetryControllerTests)

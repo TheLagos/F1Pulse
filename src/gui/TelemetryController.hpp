@@ -33,6 +33,7 @@ struct LapView
     ChartSeries speed;
     ChartSeries throttle;
     ChartSeries brake;
+    double lap_distance_m{0.0};
 };
 
 /// Loads the Race and the selected lap pair off the GUI thread and exposes display-ready values to QML
@@ -54,6 +55,7 @@ class TelemetryController final : public QObject
     Q_PROPERTY(QVariant speedSeries READ speedSeries NOTIFY viewChanged)
     Q_PROPERTY(QVariant throttleSeries READ throttleSeries NOTIFY viewChanged)
     Q_PROPERTY(QVariant brakeSeries READ brakeSeries NOTIFY viewChanged)
+    Q_PROPERTY(double lapDistance READ lapDistance NOTIFY viewChanged)
 
   public:
     enum class State
@@ -91,6 +93,8 @@ class TelemetryController final : public QObject
     auto speedSeries() const -> QVariant;
     auto throttleSeries() const -> QVariant;
     auto brakeSeries() const -> QVariant;
+    /// Shared chart X extent in metres: the furthest kept sample of any shown series; 0 without a view.
+    auto lapDistance() const -> double;
 
     /// Selects a comparison. Unknown drivers are ignored. The lap list follows driver A; a lap driver A did not
     /// record falls back to driver A's first lap. Supersedes any comparison still loading.

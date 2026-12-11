@@ -39,6 +39,9 @@ class ChatBridge final : public QObject
     Q_PROPERTY(QString statusText READ statusText NOTIFY stateChanged)
     Q_PROPERTY(QString modelName READ modelName CONSTANT)
     Q_PROPERTY(QString liveAnswer READ liveAnswer NOTIFY liveAnswerChanged)
+    /// False while no comparison is selected (e.g. a lap is loading): the chat input stays disabled.
+    Q_PROPERTY(bool hasContext READ hasContext NOTIFY contextChanged)
+    Q_PROPERTY(QString contextLabel READ contextLabel NOTIFY contextChanged)
 
   public:
     enum class State
@@ -79,8 +82,10 @@ class ChatBridge final : public QObject
     auto statusText() const -> QString;
     auto modelName() const -> QString;
     auto liveAnswer() const -> QString;
+    auto hasContext() const -> bool;
+    auto contextLabel() const -> QString;
 
-    /// Replaces the grounding context. Cancels any active request and resets the busy state.
+    /// Replaces the grounding context (empty: none). Cancels any active request and resets the busy state.
     Q_INVOKABLE void setContext(const QString& context, const QString& label);
 
     /// Submits `question` grounded in the current context. Returns false, without any event, when the bridge is
@@ -97,6 +102,7 @@ class ChatBridge final : public QObject
 
   signals:
     void stateChanged();
+    void contextChanged();
     void liveAnswerChanged();
     void chunkReceived(const QString& text);
     void answerFinished(f1_pulse::gui::ChatBridge::Outcome outcome, const QString& detail);

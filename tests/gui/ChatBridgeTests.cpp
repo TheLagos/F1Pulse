@@ -132,6 +132,7 @@ class ChatBridgeTests final : public QObject
     void contextOverflowIsReported();
     void rejectedSubmitKeepsReady();
     void invalidQuestionsAreRejected();
+    void contextStateFollowsSetContext();
     void destroyingMidGenerationReturnsAndDeliversNothing();
     void shutdownTwiceIsSafeAndAskIsRejectedAfterIt();
     void loaderSuccessBecomesReady();
@@ -324,6 +325,25 @@ void ChatBridgeTests::invalidQuestionsAreRejected()
     QVERIFY(bridge.ask(QString(512, QChar(0x0457))));
     QTRY_COMPARE(finished.count(), 1);
     QCOMPARE(probe->prompts.size(), std::size_t{1});
+}
+
+void ChatBridgeTests::contextStateFollowsSetContext()
+{
+    auto probe = std::make_shared<Probe>();
+    ChatBridge bridge(make_engine(probe), QStringLiteral("fake"));
+    QSignalSpy changed(&bridge, &ChatBridge::contextChanged);
+    QVERIFY(!bridge.hasContext());
+
+    bridge.setContext(QStringLiteral("ctx"), QStringLiteral("HAM vs VER · Lap 3"));
+    QVERIFY(bridge.hasContext());
+    QCOMPARE(bridge.contextLabel(), QStringLiteral("HAM vs VER · Lap 3"));
+
+    // A new selection clears the context while its lap loads: the input is disabled, questions are rejected.
+    bridge.setContext({}, {});
+    QVERIFY(!bridge.hasContext());
+    QVERIFY(!bridge.ask(QStringLiteral("q")));
+    QCOMPARE(bridge.state(), ChatBridge::State::Ready);
+    QCOMPARE(changed.count(), 2);
 }
 
 void ChatBridgeTests::destroyingMidGenerationReturnsAndDeliversNothing()

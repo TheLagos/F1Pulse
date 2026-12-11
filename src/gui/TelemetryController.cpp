@@ -150,6 +150,16 @@ auto build_lap_view(const SessionPtr& session, const std::string& code_a, const 
         view.speed = chart_series(*a, *b, telemetry::Channel::Speed);
         view.throttle = chart_series(*a, *b, telemetry::Channel::Throttle);
         view.brake = chart_series(*a, *b, telemetry::Channel::Brake);
+        for (const auto* chart : {&view.speed, &view.throttle, &view.brake})
+        {
+            for (const auto& series : {chart->a, chart->b})
+            {
+                if (!series->distance_m.empty())
+                {
+                    view.lap_distance_m = std::max(view.lap_distance_m, series->distance_m.back());
+                }
+            }
+        }
         return view;
     }
     catch (const std::exception& error)
@@ -366,6 +376,11 @@ auto TelemetryController::throttleSeries() const -> QVariant
 auto TelemetryController::brakeSeries() const -> QVariant
 {
     return m_view ? QVariant::fromValue(m_view->brake) : QVariant{};
+}
+
+auto TelemetryController::lapDistance() const -> double
+{
+    return m_view ? m_view->lap_distance_m : 0.0;
 }
 
 void TelemetryController::select(const QString& driver_a, const QString& driver_b, int lap)
