@@ -90,6 +90,7 @@ ApplicationWindow {
         contentItem: ChatPanel {
             color: "transparent" // the drawer background supplies the panel colour
             telemetry: window.telemetry
+            chat: window.chat
         }
     }
 
