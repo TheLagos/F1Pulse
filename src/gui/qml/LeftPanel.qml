@@ -48,7 +48,7 @@ Rectangle {
         signal picked(var value)
 
         Layout.fillWidth: true
-        implicitHeight: 38
+        implicitHeight: 36
         topInset: 0
         bottomInset: 0
         enabled: root.raceLoaded
@@ -113,14 +113,14 @@ Rectangle {
         function faster(row) { return row ? row.sign === (card.isA ? -1 : 1) : false }
 
         Layout.fillWidth: true
-        implicitHeight: cardContent.implicitHeight + 16
+        implicitHeight: cardContent.implicitHeight + 12
         radius: 6
         color: Theme.userBubble
 
         ColumnLayout {
             id: cardContent
             anchors.fill: parent
-            anchors.margins: 8
+            anchors.margins: 6
             spacing: 2
 
             Label {
@@ -184,6 +184,7 @@ Rectangle {
     ColumnLayout {
         anchors.fill: parent
         anchors.margins: 16
+        anchors.topMargin: 12
         spacing: 8
 
         // ---- header: panel toggles (room for a settings button beside the chat toggle) -------
@@ -192,21 +193,42 @@ Rectangle {
             spacing: 8
 
             Button {
+                id: chatToggle
+
                 flat: true
                 topInset: 0
                 bottomInset: 0
-                implicitHeight: 32
-                topPadding: 6
-                bottomPadding: 6
+                implicitHeight: 40
+                topPadding: 8
+                bottomPadding: 8
                 leftPadding: 8
-                rightPadding: 12
+                rightPadding: 14
                 text: qsTr("Chat")
-                icon.source: "assets/chat.png"
-                icon.color: "transparent" // keep the icon's own colours
-                icon.width: 20
-                icon.height: 20
+                font.pixelSize: 15
                 highlighted: root.chatOpen
                 onClicked: root.chatToggled()
+
+                // Own content instead of icon.*: the icon is decoded at its displayed size (sourceSize is in
+                // logical pixels; Qt multiplies by the device pixel ratio) and stays sharp at any scaling.
+                contentItem: RowLayout {
+                    spacing: 8
+
+                    Image {
+                        Layout.preferredWidth: 24
+                        Layout.preferredHeight: 24
+                        source: "assets/chat_white_128.png"
+                        sourceSize: Qt.size(24, 24)
+                        fillMode: Image.PreserveAspectFit
+                        smooth: true
+                        mipmap: true
+                    }
+
+                    Label {
+                        text: chatToggle.text
+                        font: chatToggle.font
+                        color: chatToggle.highlighted ? chatToggle.Material.accentColor : chatToggle.Material.foreground
+                    }
+                }
             }
 
             Item { Layout.fillWidth: true }
@@ -379,6 +401,8 @@ Rectangle {
                 anchors.fill: parent
                 visible: trackSlot.height >= 140
                 source: "assets/track_silverstone_light.png"
+                // Decoded at the displayed size (aspect ratio kept); reloads only when the slot changes size.
+                sourceSize: Qt.size(Math.round(width), Math.round(height))
                 fillMode: Image.PreserveAspectFit
                 opacity: 0.3
                 smooth: true

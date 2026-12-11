@@ -180,7 +180,7 @@ int main(int argc, char* argv[])
     // T5: application, then controllers, then the QML engine; destruction runs in reverse.
     QGuiApplication app(argc, argv);
     QCoreApplication::setApplicationName(QStringLiteral("F1Pulse"));
-    QGuiApplication::setWindowIcon(QIcon(QStringLiteral(":/assets/logo.png")));
+    QGuiApplication::setWindowIcon(QIcon(QStringLiteral(":/assets/app_icon_1024.png")));
     QQuickStyle::setStyle(QStringLiteral("Material"));
 
     const auto defaults = resolve_defaults();
