@@ -68,6 +68,8 @@ broken `<DRIVER>/laptimes.json` fails `load_lap` for that driver alone; the
 session and the other drivers still load. `sector_boundaries` places S1 and
 S1+S2 on a trace by elapsed time, and `sample_gaps` lists the distance spans
 between kept samples that are at least 50 m apart.
+`track_outline` turns a reference lap into at most 400 positioned points
+ordered by distance, and `point_at` interpolates a position on that outline.
 
 ## Optional local smoke test
 

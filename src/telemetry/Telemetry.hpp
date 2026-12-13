@@ -300,4 +300,33 @@ struct Span
 
 /// Spans between consecutive kept samples that are at least `min_gap_m` apart.
 auto sample_gaps(const DistanceSeries& series, double min_gap_m = 50.0) -> std::vector<Span>;
+
+struct TrackPoint
+{
+    double x{};
+    double y{};
+    double distance_m{};
+};
+
+struct Bounds
+{
+    double min_x{};
+    double min_y{};
+    double max_x{};
+    double max_y{};
+};
+
+/// Track shape of one lap in the source's planar coordinates, ordered by strictly increasing distance.
+struct TrackOutline
+{
+    std::vector<TrackPoint> points;
+    std::optional<Bounds> bounds; // over every usable sample; nullopt when there are none
+};
+
+/// Keeps samples with finite position and distance whose distance is strictly greater than the last kept one, then
+/// decimates evenly to at most `max_points` (at least 2), always keeping the first and last points.
+auto track_outline(const TelemetryTrace& reference, std::size_t max_points = 400) -> TrackOutline;
+
+/// Position at `distance_m`, linearly interpolated between outline points; nullopt outside [first, last] distance.
+auto point_at(const TrackOutline& outline, double distance_m) -> std::optional<TrackPoint>;
 } // namespace f1_pulse::telemetry
