@@ -8,6 +8,7 @@
 #include <format>
 #include <string>
 #include <utility>
+#include <vector>
 
 namespace f1_pulse::assistant
 {
@@ -96,7 +97,7 @@ auto relative_file(const std::optional<fs::path>& file, const fs::path& root, st
     return bounded_field(std::string(text.begin(), text.end()), max_bytes);
 }
 
-auto optional_field(const std::optional<DriverLabel>& label, std::optional<std::string> DriverLabel::* member,
+auto optional_field(const std::optional<DriverLabel>& label, std::optional<std::string> DriverLabel::*member,
                     std::size_t max_bytes) -> std::string
 {
     if (!label || !((*label).*member))
@@ -106,61 +107,83 @@ auto optional_field(const std::optional<DriverLabel>& label, std::optional<std::
     return bounded_field(*((*label).*member), max_bytes);
 }
 
-void append_lap(std::string& out, std::string_view name, const LapMetrics& lap, const std::optional<DriverLabel>& label,
-                const ContextLimits& limits)
+auto lap_section(std::string_view name, const LapMetrics& lap, const std::optional<DriverLabel>& label,
+                 const ContextLimits& limits) -> ContextSection
 {
     const auto field = limits.max_field_bytes;
     const auto& timing = lap.timing;
     const auto& coverage = lap.coverage;
     const auto& root = lap.source.root;
 
-    out += std::format("LAP {}\n", name);
-    out += std::format("driver: {} | name: {} | team: {} | lap: {}\n", bounded_field(lap.key.driver_code, field),
-                       optional_field(label, &DriverLabel::full_name, field),
-                       optional_field(label, &DriverLabel::team, field), lap.key.lap_number);
-    out += std::format("lap time: {}\n", number(timing.lap_seconds, 3, "s"));
-    out += std::format("sectors: {}, {}, {}\n", number(timing.sector_seconds[0], 3, "s"),
-                       number(timing.sector_seconds[1], 3, "s"), number(timing.sector_seconds[2], 3, "s"));
-    out += std::format("flags: deleted {}, pit-in {}, pit-out {}\n", flag(timing.deleted), flag(timing.pit_in),
-                       flag(timing.pit_out));
-    out += std::format("clean timing: {}\n", lap.clean_timing ? "yes" : "no");
-    out += std::format("peak speed: {}\n", number(lap.peak_speed_kmh, 1, "km/h"));
-    out += std::format("weighted throttle: {}\n", number(lap.weighted_throttle_percent, 3, "%"));
-    out += std::format("brake active fraction: {}\n", number(lap.brake_active_fraction, 5));
-    out += std::format("coverage: fraction {}, max interval {}, excluded intervals {}\n", number(coverage.fraction, 3),
-                       number(coverage.max_dt_seconds, 3, "s"),
-                       coverage.excluded_intervals ? std::to_string(*coverage.excluded_intervals)
-                                                   : std::string(unavailable));
-    out += std::format("trace minus lap: {}\n", number(lap.trace_minus_lap_seconds, 3, "s"));
-    out += std::format("files: {}, {}, {}\n", relative_file(lap.session_table, root, field),
-                       relative_file(lap.driver_table, root, field), relative_file(lap.trace_file, root, field));
+    ContextSection section{std::format("Lap {}", name), {}};
+    auto& out = section.lines;
+    out.push_back(std::format("LAP {}", name));
+    out.push_back(std::format("driver: {} | name: {} | team: {} | lap: {}", bounded_field(lap.key.driver_code, field),
+                              optional_field(label, &DriverLabel::full_name, field),
+                              optional_field(label, &DriverLabel::team, field), lap.key.lap_number));
+    out.push_back(std::format("lap time: {}", number(timing.lap_seconds, 3, "s")));
+    out.push_back(std::format("sectors: {}, {}, {}", number(timing.sector_seconds[0], 3, "s"),
+                              number(timing.sector_seconds[1], 3, "s"), number(timing.sector_seconds[2], 3, "s")));
+    out.push_back(std::format("flags: deleted {}, pit-in {}, pit-out {}", flag(timing.deleted), flag(timing.pit_in),
+                              flag(timing.pit_out)));
+    out.push_back(std::format("clean timing: {}", lap.clean_timing ? "yes" : "no"));
+    out.push_back(std::format("peak speed: {}", number(lap.peak_speed_kmh, 1, "km/h")));
+    out.push_back(std::format("weighted throttle: {}", number(lap.weighted_throttle_percent, 3, "%")));
+    out.push_back(std::format("brake active fraction: {}", number(lap.brake_active_fraction, 5)));
+    out.push_back(std::format("coverage: fraction {}, max interval {}, excluded intervals {}",
+                              number(coverage.fraction, 3), number(coverage.max_dt_seconds, 3, "s"),
+                              coverage.excluded_intervals ? std::to_string(*coverage.excluded_intervals)
+                                                          : std::string(unavailable)));
+    out.push_back(std::format("trace minus lap: {}", number(lap.trace_minus_lap_seconds, 3, "s")));
+    out.push_back(std::format("files: {}, {}, {}", relative_file(lap.session_table, root, field),
+                              relative_file(lap.driver_table, root, field),
+                              relative_file(lap.trace_file, root, field)));
+    return section;
 }
 
-void append_diagnostics(std::string& out, std::string_view name, const LapMetrics& lap, const ContextLimits& limits)
+void append_diagnostics(std::vector<std::string>& out, std::string_view name, const LapMetrics& lap,
+                        const ContextLimits& limits)
 {
-    out += std::format("DIAGNOSTICS {}\n", name);
+    out.push_back(std::format("DIAGNOSTICS {}", name));
     if (lap.diagnostics.empty())
     {
-        out += "none\n";
+        out.emplace_back("none");
         return;
     }
     const auto shown = std::min(lap.diagnostics.size(), limits.max_diagnostics_per_lap);
     for (std::size_t i = 0; i < shown; ++i)
     {
         const auto& diagnostic = lap.diagnostics[i];
-        out += "- ";
-        out += telemetry::to_string(diagnostic.code);
+        auto line = "- " + std::string(telemetry::to_string(diagnostic.code));
         if (!diagnostic.field.empty())
         {
-            out += ' ';
-            out += bounded_field(diagnostic.field, limits.max_field_bytes);
+            line += ' ';
+            line += bounded_field(diagnostic.field, limits.max_field_bytes);
         }
-        out += '\n';
+        out.push_back(std::move(line));
     }
     if (shown < lap.diagnostics.size())
     {
-        out += std::format("(+{} more omitted)\n", lap.diagnostics.size() - shown);
+        out.push_back(std::format("(+{} more omitted)", lap.diagnostics.size() - shown));
     }
+}
+
+auto render(const std::vector<ContextSection>& sections) -> std::string
+{
+    std::string text;
+    for (const auto& section : sections)
+    {
+        if (!text.empty())
+        {
+            text += '\n';
+        }
+        for (const auto& line : section.lines)
+        {
+            text += line;
+            text += '\n';
+        }
+    }
+    return text;
 }
 } // namespace
 
@@ -193,40 +216,51 @@ auto bounded_field(std::string_view text, std::size_t max_bytes) -> std::string
     return field;
 }
 
-auto build_comparison_context(const telemetry::LapComparison& comparison, const std::optional<DriverLabel>& a,
-                              const std::optional<DriverLabel>& b, const ContextLimits& limits) -> std::string
+auto build_context_doc(const telemetry::LapComparison& comparison, const std::optional<DriverLabel>& a,
+                       const std::optional<DriverLabel>& b, const ContextLimits& limits) -> ContextDoc
 {
     using telemetry::RaceSource;
     const auto field = limits.max_field_bytes;
-    std::string out;
+    ContextDoc doc;
+    auto& sections = doc.sections;
 
-    out += "SOURCE\n";
-    out += std::format("repository: {}\n", bounded_field(RaceSource::repository, field));
-    out += std::format("event: {}\n", bounded_field(RaceSource::event, field));
-    out += std::format("session: {}\n", bounded_field(RaceSource::session, field));
-    out += std::format("revision: {}\n\n", bounded_field(RaceSource::declared_revision, field));
+    sections.push_back({"Source",
+                        {"SOURCE", std::format("repository: {}", bounded_field(RaceSource::repository, field)),
+                         std::format("event: {}", bounded_field(RaceSource::event, field)),
+                         std::format("session: {}", bounded_field(RaceSource::session, field)),
+                         std::format("revision: {}", bounded_field(RaceSource::declared_revision, field))}});
 
-    append_lap(out, "A", comparison.a, a, limits);
-    out += '\n';
-    append_lap(out, "B", comparison.b, b, limits);
-    out += '\n';
+    sections.push_back(lap_section("A", comparison.a, a, limits));
+    sections.push_back(lap_section("B", comparison.b, b, limits));
 
     const auto& sectors = comparison.recorded_sector_delta_seconds;
-    out += "DELTAS (A minus B)\n";
-    out += std::format("lap time: {}\n", delta(comparison.recorded_lap_delta_seconds, 3, "s"));
-    out += std::format("sector 1: {}\n", delta(sectors[0], 3, "s"));
-    out += std::format("sector 2: {}\n", delta(sectors[1], 3, "s"));
-    out += std::format("sector 3: {}\n", delta(sectors[2], 3, "s"));
-    out += std::format("peak speed: {}\n", delta(comparison.peak_speed_delta_kmh, 1, "km/h"));
-    out += std::format("weighted throttle: {}\n", delta(comparison.weighted_throttle_delta_points, 3, "points"));
-    out += std::format("brake active fraction: {}\n", delta(comparison.brake_active_fraction_delta, 5));
-    out += "Negative lap and sector deltas mean A was faster.\n\n";
+    sections.push_back(
+        {"Deltas",
+         {"DELTAS (A minus B)", std::format("lap time: {}", delta(comparison.recorded_lap_delta_seconds, 3, "s")),
+          std::format("sector 1: {}", delta(sectors[0], 3, "s")),
+          std::format("sector 2: {}", delta(sectors[1], 3, "s")),
+          std::format("sector 3: {}", delta(sectors[2], 3, "s")),
+          std::format("peak speed: {}", delta(comparison.peak_speed_delta_kmh, 1, "km/h")),
+          std::format("weighted throttle: {}", delta(comparison.weighted_throttle_delta_points, 3, "points")),
+          std::format("brake active fraction: {}", delta(comparison.brake_active_fraction_delta, 5)),
+          "Negative lap and sector deltas mean A was faster."}});
 
-    append_diagnostics(out, "A", comparison.a, limits);
-    append_diagnostics(out, "B", comparison.b, limits);
-    out += '\n';
+    ContextSection diagnostics{"Diagnostics", {}};
+    append_diagnostics(diagnostics.lines, "A", comparison.a, limits);
+    append_diagnostics(diagnostics.lines, "B", comparison.b, limits);
+    sections.push_back(std::move(diagnostics));
 
-    out += "NOT IN DATA\ntyres, fuel, weather, setup, team radio, track position, gaps to other cars\n";
-    return out;
+    sections.push_back(
+        {"Not in data",
+         {"NOT IN DATA", "tyres, fuel, weather, setup, team radio, track position, gaps to other cars"}});
+
+    doc.text = render(sections);
+    return doc;
+}
+
+auto build_comparison_context(const telemetry::LapComparison& comparison, const std::optional<DriverLabel>& a,
+                              const std::optional<DriverLabel>& b, const ContextLimits& limits) -> std::string
+{
+    return build_context_doc(comparison, a, b, limits).text;
 }
 } // namespace f1_pulse::assistant

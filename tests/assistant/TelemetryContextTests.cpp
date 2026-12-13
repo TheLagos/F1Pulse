@@ -2,16 +2,20 @@
 
 #include "doctest.h"
 
+#include <algorithm>
 #include <array>
 #include <cstddef>
 #include <ostream>
 #include <cstdlib>
 #include <filesystem>
+#include <fstream>
+#include <iterator>
 #include <limits>
 #include <memory>
 #include <set>
 #include <string>
 #include <string_view>
+#include <vector>
 
 namespace f1_pulse::assistant::test
 {
@@ -96,10 +100,73 @@ auto diagnostics(std::size_t amount, const LapKey& key, DiagnosticCode code, con
 
 const DriverLabel ham{"Lewis Hamilton", "Mercedes"};
 const DriverLabel ver{"Max Verstappen", "Red Bull Racing"};
+
+/// A comparison that exercises every rendering path: values, unavailable values, flags and capped diagnostics.
+auto golden_comparison() -> LapComparison
+{
+    auto a = metrics("HAM", 91.716, 310.0);
+    a.timing.pit_in = FlagState::Present;
+    a.diagnostics = diagnostics(10, a.key, DiagnosticCode::SamplingGap, "HAM/3_tel.json", "time");
+    auto b = metrics("VER", 92.200, 298.0);
+    b.timing.sector_seconds = {28.5, 37.2, std::nullopt};
+    b.timing.deleted = FlagState::Unknown;
+    b.peak_speed_kmh.reset();
+    b.weighted_throttle_percent = 69.25;
+    b.brake_active_fraction = 0.2;
+    b.coverage.excluded_intervals.reset();
+    b.diagnostics = diagnostics(1, b.key, DiagnosticCode::MissingSector, "VER/laptimes.json", "s3");
+    return compare_laps(a, b);
+}
+
+auto read_golden() -> std::string
+{
+    std::ifstream in(F1_ASSISTANT_GOLDEN_CONTEXT, std::ios::binary);
+    REQUIRE(in);
+    std::string text{std::istreambuf_iterator<char>(in), std::istreambuf_iterator<char>()};
+    // A Windows checkout may store the text file with CRLF; the rendered context only ever uses LF.
+    std::erase(text, '\r');
+    return text;
+}
 } // namespace
 
 TEST_SUITE("context")
 {
+    TEST_CASE("the CLI comparison text is byte-identical to the golden file")
+    {
+        const auto context = build_comparison_context(golden_comparison(), ham, ver);
+        CHECK(context.find('\r') == std::string::npos);
+        CHECK(context == read_golden());
+    }
+
+    TEST_CASE("the context doc splits the comparison text into titled sections")
+    {
+        const auto doc = build_context_doc(golden_comparison(), ham, ver);
+        CHECK(doc.text == build_comparison_context(golden_comparison(), ham, ver));
+
+        std::vector<std::string> titles;
+        std::string joined;
+        for (const auto& section : doc.sections)
+        {
+            titles.push_back(section.title);
+            REQUIRE_FALSE(section.lines.empty());
+            if (!joined.empty())
+            {
+                joined += '\n';
+            }
+            for (const auto& line : section.lines)
+            {
+                CHECK(line.find('\n') == std::string::npos);
+                joined += line;
+                joined += '\n';
+            }
+        }
+        CHECK(titles == std::vector<std::string>{"Source", "Lap A", "Lap B", "Deltas", "Diagnostics", "Not in data"});
+        CHECK(joined == doc.text);
+        CHECK(doc.sections[0].lines.front() == "SOURCE");
+        CHECK(doc.sections[4].lines.front() == "DIAGNOSTICS A");
+        CHECK(std::ranges::count(doc.sections[4].lines, std::string("DIAGNOSTICS B")) == 1);
+    }
+
     TEST_CASE("missing values render as unavailable and never as zero")
     {
         LapMetrics empty;
