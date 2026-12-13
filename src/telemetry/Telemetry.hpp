@@ -55,6 +55,7 @@ struct RecordedTiming
     FlagState deleted{};
     FlagState pit_in{};
     FlagState pit_out{};
+    std::optional<bool> rainfall; // shared table `wR`; nullopt when the column or the cell is absent or not a boolean
 };
 
 enum class ErrorCode
@@ -143,6 +144,10 @@ struct TelemetrySample
     std::optional<double> speed_kmh;
     std::optional<double> throttle_percent;
     std::optional<bool> brake_active;
+    // Track position in the source's planar coordinates (`x`, `y`). Auxiliary: an absent or invalid cell is nullopt
+    // and adds no diagnostic.
+    std::optional<double> x;
+    std::optional<double> y;
 };
 
 struct TelemetryTrace
@@ -172,6 +177,8 @@ class Session
     auto drivers() const -> const std::map<std::string, Driver, std::less<>>&;
     /// Lap numbers recorded for `driver_code` in the shared timing table, ascending; empty for an unknown driver.
     auto lap_numbers(std::string_view driver_code) const -> std::vector<int>;
+    /// Timing of one lap as recorded in the shared table only (no driver-table join); nullopt for an unknown key.
+    auto recorded_timing(std::string_view driver_code, int lap_number) const -> std::optional<RecordedTiming>;
 
   private:
     Session() = default;
@@ -187,6 +194,24 @@ class Session
 auto load_session(const std::filesystem::path& race_root) -> Result<Session>;
 auto load_lap(const Session& session, std::string_view driver_code, int lap_number) -> Result<Lap>;
 auto load_trace(const Session& session, std::string_view driver_code, int lap_number) -> Result<TelemetryTrace>;
+
+enum class LapEventKind
+{
+    Start,  // lap 1
+    PitIn,  // the driver's row has a pit-in marker
+    PitOut, // the driver's row has a pit-out marker (including a pit-lane start on lap 1)
+    Rain,   // any driver's row on the lap reports rainfall
+};
+
+struct LapEvent
+{
+    LapEventKind kind;
+    std::optional<std::string> driver; // nullopt for Start and Rain
+    auto operator==(const LapEvent&) const -> bool = default;
+};
+
+/// Events of `lap_number` from the shared timing table: Start, then Rain, then pit-ins and pit-outs by driver code.
+auto lap_events(const Session& session, int lap_number) -> std::vector<LapEvent>;
 
 struct TelemetryCoverage
 {
@@ -240,9 +265,11 @@ struct DistanceSeries
 
 enum class Channel
 {
-    Speed,    // km/h
-    Throttle, // percent
-    Brake,    // 0 = off, 1 = on
+    Speed,     // km/h
+    Throttle,  // percent
+    Brake,     // 0 = off, 1 = on
+    PositionX, // source planar coordinates
+    PositionY,
 };
 
 /// Keeps the samples whose distance and channel value are present, whose distance is finite and non-negative, and
@@ -258,4 +285,19 @@ enum class Lookup
 
 /// Value of `series` at `distance_m`; nullopt on an empty series or outside [first, last] distance.
 auto value_at(const DistanceSeries& series, double distance_m, Lookup lookup) -> std::optional<double>;
+
+/// Distances at which the trace's elapsed time (from its first sample with time and distance) reaches S1 and S1+S2,
+/// linearly interpolated over samples with finite, non-decreasing time and increasing distance. nullopt when a sector
+/// time is missing or not positive, or when the trace does not reach S1+S2.
+auto sector_boundaries(const TelemetryTrace& trace, std::optional<double> s1_seconds, std::optional<double> s2_seconds)
+    -> std::optional<std::array<double, 2>>;
+
+struct Span
+{
+    double start_m{};
+    double end_m{};
+};
+
+/// Spans between consecutive kept samples that are at least `min_gap_m` apart.
+auto sample_gaps(const DistanceSeries& series, double min_gap_m = 50.0) -> std::vector<Span>;
 } // namespace f1_pulse::telemetry

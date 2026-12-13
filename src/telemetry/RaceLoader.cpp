@@ -9,6 +9,7 @@
 #include <cstdint>
 #include <fstream>
 #include <limits>
+#include <ranges>
 #include <set>
 #include <utility>
 
@@ -398,6 +399,13 @@ auto member(const Json& object, std::string_view key) -> const Json*
     return iter == object.end() ? nullptr : &*iter;
 }
 
+/// An auxiliary column: an array parallel to `rows` rows, or nullptr when it is absent or malformed.
+auto optional_column(const Json& object, std::string_view key, std::size_t rows) -> const Json*
+{
+    const auto* column = member(object, key);
+    return column && column->is_array() && column->size() == rows ? column : nullptr;
+}
+
 auto string_value(const Json* value) -> const std::string*
 {
     return value ? value->get_ptr<const std::string*>() : nullptr;
@@ -699,8 +707,10 @@ auto load_session_timing(const fs::path& root, const DriverIndex& drivers) -> Re
         return std::unexpected(columns.error());
     }
 
+    const auto rows = columns->front()->size();
+    const auto* rainfall = optional_column(json->value, "wR", rows);
     std::map<LapKey, TimingRow> timing;
-    for (std::size_t i = 0; i < columns->front()->size(); ++i)
+    for (std::size_t i = 0; i < rows; ++i)
     {
         auto key = row_key(*columns, i, file);
         if (!key)
@@ -715,6 +725,10 @@ auto load_session_timing(const fs::path& root, const DriverIndex& drivers) -> Re
         if (!row)
         {
             return std::unexpected(std::move(row.error()));
+        }
+        if (rainfall && (*rainfall)[i].is_boolean())
+        {
+            row->timing.rainfall = (*rainfall)[i].get<bool>();
         }
         if (const auto [iter, inserted] = timing.emplace(*key, std::move(*row)); !inserted)
         {
@@ -806,6 +820,8 @@ auto reconcile(const TimingRow& shared, const TimingRow& local, const LapKey& ke
     result.pit_out = agree(std::pair{shared.timing.pit_out, shared.pit_out_marker},
                            std::pair{local.timing.pit_out, local.pit_out_marker}, "pout")
                          .first;
+    // Rainfall is read from the shared table only.
+    result.rainfall = shared.timing.rainfall;
     return result;
 }
 
@@ -826,8 +842,11 @@ auto read_trace(const RaceSource& source, const LapKey& key, const fs::path& fil
     {
         return std::unexpected(columns.error());
     }
+    const auto rows = columns->front()->size();
+    const auto* x = optional_column(*tel, "x", rows);
+    const auto* y = optional_column(*tel, "y", rows);
     TelemetryTrace trace{source, key, file, {}, {}};
-    trace.samples.reserve(columns->front()->size());
+    trace.samples.reserve(rows);
     std::array<bool, trace_fields.size()> invalid{};
     for (std::size_t i = 0; i < columns->front()->size(); ++i)
     {
@@ -852,6 +871,11 @@ auto read_trace(const RaceSource& source, const LapKey& key, const fs::path& fil
         }
         sample.brake_active = exact_brake_state((*(*columns)[4])[i], json->bytes);
         invalid[4] |= !sample.brake_active.has_value();
+        if (x && y)
+        {
+            sample.x = finite_number((*x)[i]);
+            sample.y = finite_number((*y)[i]);
+        }
         trace.samples.push_back(sample);
     }
     for (std::size_t channel = 0; channel < invalid.size(); ++channel)
@@ -885,6 +909,48 @@ auto Session::lap_numbers(std::string_view driver_code) const -> std::vector<int
         laps.push_back(row->first.lap_number);
     }
     return laps;
+}
+
+auto Session::recorded_timing(std::string_view driver_code, int lap_number) const -> std::optional<RecordedTiming>
+{
+    const auto row = m_timing.find(LapKey{std::string(driver_code), lap_number});
+    return row == m_timing.end() ? std::nullopt : std::optional{row->second.timing};
+}
+
+auto lap_events(const Session& session, int lap_number) -> std::vector<LapEvent>
+{
+    std::vector<LapEvent> events;
+    if (lap_number == 1)
+    {
+        events.push_back({LapEventKind::Start, std::nullopt});
+    }
+    std::vector<LapEvent> pit_in;
+    std::vector<LapEvent> pit_out;
+    bool rain = false;
+    for (const auto& code : session.drivers() | std::views::keys)
+    {
+        const auto timing = session.recorded_timing(code, lap_number);
+        if (!timing)
+        {
+            continue;
+        }
+        rain = rain || timing->rainfall == true;
+        if (timing->pit_in == FlagState::Present)
+        {
+            pit_in.push_back({LapEventKind::PitIn, code});
+        }
+        if (timing->pit_out == FlagState::Present)
+        {
+            pit_out.push_back({LapEventKind::PitOut, code});
+        }
+    }
+    if (rain)
+    {
+        events.push_back({LapEventKind::Rain, std::nullopt});
+    }
+    events.insert(events.end(), pit_in.begin(), pit_in.end());
+    events.insert(events.end(), pit_out.begin(), pit_out.end());
+    return events;
 }
 
 auto load_session(const fs::path& race_root) -> Result<Session>

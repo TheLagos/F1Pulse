@@ -33,7 +33,8 @@ auto metrics(std::string code, double lap_seconds, double peak_speed) -> LapMetr
     LapMetrics value;
     value.source = {race_root(), "2024-07-07", 52};
     value.key = {code, 3};
-    value.timing = {lap_seconds, {29.0, 37.0, 25.0}, FlagState::Absent, FlagState::Absent, FlagState::Absent};
+    value.timing = {lap_seconds,       {29.0, 37.0, 25.0}, FlagState::Absent,
+                    FlagState::Absent, FlagState::Absent,  std::nullopt};
     value.clean_timing = true;
     value.peak_speed_kmh = peak_speed;
     value.weighted_throttle_percent = 71.5;
@@ -196,11 +197,9 @@ TEST_SUITE("context")
             LapMetrics value;
             value.source = {race_root(), huge, std::numeric_limits<int>::max()};
             value.key = {code, std::numeric_limits<int>::min()};
-            value.timing = {-999999.9,
-                            {-999999.9, -999999.9, -999999.9},
-                            FlagState::Unknown,
-                            FlagState::Unknown,
-                            FlagState::Unknown};
+            value.timing = {-999999.9,          {-999999.9, -999999.9, -999999.9},
+                            FlagState::Unknown, FlagState::Unknown,
+                            FlagState::Unknown, std::nullopt};
             value.peak_speed_kmh = -999999.9;
             value.weighted_throttle_percent = -999999.9;
             value.brake_active_fraction = -999999.9;

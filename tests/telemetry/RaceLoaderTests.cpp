@@ -743,5 +743,121 @@ TEST_SUITE("series")
         CHECK(session.lap_numbers("").empty());
         CHECK(session.lap_numbers("HA").empty());
     }
+
+    TEST_CASE("recorded_timing reads the shared table without loading driver files")
+    {
+        RaceFixture fixture;
+        fixture.write("session_laptimes.json", R"({
+            "drv":["HAM","HAM","VER"],"lap":[3,4,3],"time":[90,91,92],
+            "s1":[29,30,31],"s2":[36,36,36],"s3":[25,25,25],
+            "del":[false,false,false],"pin":[1.5,"None","None"],"pout":[null,null,null],"wR":[true,false,true]
+        })");
+        fixture.write("HAM/laptimes.json", "{ broken");
+        const auto session = fixture.session();
+
+        const auto ham = session.recorded_timing("HAM", 3);
+        REQUIRE(ham.has_value());
+        CHECK(ham->lap_seconds == std::optional{90.0});
+        CHECK(ham->pit_in == FlagState::Present);
+        CHECK(ham->rainfall == std::optional{true});
+        CHECK(session.recorded_timing("HAM", 4)->rainfall == std::optional{false});
+        CHECK_FALSE(session.recorded_timing("HAM", 9).has_value());
+        CHECK_FALSE(session.recorded_timing("XXX", 3).has_value());
+    }
+
+    TEST_CASE("lap_events lists the start, rain and every driver's pit stops on a lap")
+    {
+        RaceFixture fixture;
+        fixture.write("session_laptimes.json", R"({
+            "drv":["HAM","HAM","VER","VER"],"lap":[1,2,1,2],"time":[90,91,92,93],
+            "s1":[29,30,31,31],"s2":[36,36,36,36],"s3":[25,25,25,25],
+            "del":[false,false,false,false],"pin":["None",12.5,"None","None"],
+            "pout":[null,null,3.0,null],"wR":[false,false,false,true]
+        })");
+        const auto session = fixture.session();
+
+        CHECK(lap_events(session, 1) ==
+              std::vector<LapEvent>{{LapEventKind::Start, std::nullopt}, {LapEventKind::PitOut, "VER"}});
+        // Rain is reported when any driver's row reports rainfall on that lap.
+        CHECK(lap_events(session, 2) ==
+              std::vector<LapEvent>{{LapEventKind::Rain, std::nullopt}, {LapEventKind::PitIn, "HAM"}});
+        CHECK(lap_events(session, 7).empty());
+    }
+}
+
+TEST_SUITE("loader")
+{
+    TEST_CASE("positions and rainfall are read when present and unknown when absent or malformed")
+    {
+        RaceFixture fixture;
+        fixture.write("session_laptimes.json", R"({
+            "drv":["HAM","HAM","VER"],"lap":[3,4,3],"time":[90,91,92],
+            "s1":[29,30,31],"s2":[36,36,36],"s3":[25,25,25],
+            "del":[false,false,false],"pin":["None","None","None"],"pout":[null,null,null],"wR":[true,"wet",null]
+        })");
+        fixture.write("HAM/3_tel.json", R"({"tel":{"time":[0,1,2],"distance":[0,10,20],"speed":[300,301,302],
+            "throttle":[90,91,92],"brake":[0,0,0],"x":[-1094.5,"bad",null],"y":[2081.25,2082,2083]}})");
+        const auto session = fixture.session();
+
+        const auto lap = load_lap(session, "HAM", 3);
+        REQUIRE(lap.has_value());
+        CHECK(lap->consistent_join);
+        CHECK(lap->timing.rainfall == std::optional{true});
+        CHECK_FALSE(session.recorded_timing("HAM", 4)->rainfall.has_value()); // not a boolean
+        CHECK_FALSE(session.recorded_timing("VER", 3)->rainfall.has_value()); // explicit null
+
+        const auto trace = load_trace(session, "HAM", 3);
+        REQUIRE(trace.has_value());
+        REQUIRE(trace->samples.size() == 3);
+        CHECK(trace->samples[0].x == std::optional{-1094.5});
+        CHECK(trace->samples[0].y == std::optional{2081.25});
+        CHECK_FALSE(trace->samples[1].x.has_value());
+        CHECK(trace->samples[1].y == std::optional{2082.0});
+        CHECK_FALSE(trace->samples[2].x.has_value());
+        // Positions are auxiliary: an invalid cell adds no channel diagnostic.
+        CHECK(trace->diagnostics.empty());
+    }
+
+    TEST_CASE("missing or mismatched position and rainfall columns leave the values unknown")
+    {
+        RaceFixture fixture;
+        fixture.write("session_laptimes.json", R"({
+            "drv":["HAM","HAM","VER"],"lap":[3,4,3],"time":[90,91,92],
+            "s1":[29,30,31],"s2":[36,36,36],"s3":[25,25,25],
+            "del":[false,false,false],"pin":["None","None","None"],"pout":[null,null,null],"wR":[true]
+        })");
+        fixture.write("HAM/3_tel.json", R"({"tel":{"time":[0,1],"distance":[0,10],"speed":[300,301],
+            "throttle":[90,91],"brake":[0,0],"x":[1]}})");
+        const auto session = fixture.session();
+        CHECK_FALSE(session.recorded_timing("HAM", 3)->rainfall.has_value());
+
+        const auto trace = load_trace(session, "HAM", 3);
+        REQUIRE(trace.has_value());
+        CHECK(std::ranges::none_of(trace->samples, [](const TelemetrySample& s) { return s.x || s.y; }));
+
+        const RaceFixture without_column; // the default shared table has no wR column
+        const auto lap = load_lap(without_column.session(), "HAM", 3);
+        REQUIRE(lap.has_value());
+        CHECK(lap->consistent_join);
+        CHECK_FALSE(lap->timing.rainfall.has_value());
+    }
+
+    TEST_CASE("an unreadable driver timing file fails only that driver's laps")
+    {
+        RaceFixture fixture;
+        fixture.write("HAM/laptimes.json", "{ broken");
+        const auto session = load_session(fixture.root);
+        REQUIRE(session.has_value());
+        CHECK(session->drivers().size() == 2);
+
+        const auto ham = load_lap(*session, "HAM", 3);
+        check_error(ham, ErrorCode::InvalidJson);
+        CHECK(ham.error().lap == LapKey{"HAM", 3});
+
+        const auto ver = load_lap(*session, "VER", 3);
+        REQUIRE(ver.has_value());
+        CHECK(ver->consistent_join);
+        CHECK(load_trace(*session, "HAM", 3).has_value());
+    }
 }
 } // namespace f1_pulse::telemetry::test
