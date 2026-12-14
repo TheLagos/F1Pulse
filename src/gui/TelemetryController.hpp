@@ -90,7 +90,8 @@ class TelemetryController final : public QObject
     Q_PROPERTY(QVariant speedSeries READ speedSeries NOTIFY viewChanged)
     Q_PROPERTY(QVariant throttleSeries READ throttleSeries NOTIFY viewChanged)
     Q_PROPERTY(QVariant brakeSeries READ brakeSeries NOTIFY viewChanged)
-    Q_PROPERTY(double lapDistance READ lapDistance NOTIFY viewChanged)
+    /// The longest charted distance in metres; null without a loaded view.
+    Q_PROPERTY(QVariant lapDistance READ lapDistance NOTIFY viewChanged)
     /// Driver B is None: a single-driver view.
     Q_PROPERTY(bool solo READ solo NOTIFY selectionChanged)
     /// Driver B has no trace for the lap: the view is shaped like solo and the first warning says so (S18B).
@@ -98,6 +99,8 @@ class TelemetryController final : public QObject
     /// [{code, reason}] for drivers whose files cannot be read (S03); they stay in `drivers` but cannot be selected.
     Q_PROPERTY(QVariantList unavailableDrivers READ unavailableDrivers NOTIFY raceChanged)
     /// One row per lap of driver A: {lap, events: [{kind, driver|null}], delta|null, sign, warnings|null} (S04).
+    /// warnings is a count (0 included), null only for a lap with no loaded view and no shared-table row for A.
+    /// Solo, or B without a trace (bMissingTelemetry), gives A's rows only: no B deltas, events or warnings.
     Q_PROPERTY(QVariantList lapRows READ lapRows NOTIFY viewChanged)
     /// null, or {boundaries: [m, m], sectors: [{label, value|null, text|null, sign}] x 3}.
     Q_PROPERTY(QVariant sectorBar READ sectorBar NOTIFY viewChanged)
@@ -147,7 +150,7 @@ class TelemetryController final : public QObject
     auto throttleSeries() const -> QVariant;
     auto brakeSeries() const -> QVariant;
     /// Shared chart X extent in metres: the furthest kept sample of any shown series; 0 without a view.
-    auto lapDistance() const -> double;
+    auto lapDistance() const -> QVariant;
     auto solo() const -> bool;
     auto bMissingTelemetry() const -> bool;
     auto unavailableDrivers() const -> QVariantList;

@@ -17,7 +17,7 @@ Item {
         width: parent.width
         driverA: root.telemetry.driverA
         driverB: root.telemetry.driverB
-        distanceMax: root.telemetry.lapDistance
+        distanceMax: root.telemetry.lapDistance ?? 0
         cursorDistance: root.cursorDistance
         axisHeight: root.axisHeight
         colorA: Theme.driverA

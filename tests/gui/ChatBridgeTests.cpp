@@ -6,6 +6,7 @@
 #include "gui/ChatMessageModel.hpp"
 
 #include <QCoreApplication>
+#include <QElapsedTimer>
 #include <QSettings>
 #include <QSignalSpy>
 #include <QTemporaryDir>
@@ -241,10 +242,12 @@ class ChatBridgeTests final : public QObject
     void loadResultAfterShutdownIsDropped();
     void requestCloseWhileLoadingWaitsForTheLoad();
     void requestCloseWhenReadyClosesAtOnce();
+    void repeatedRequestCloseWhileLoadingDoesNotBlock();
     void multiTurnKeepsEarlierTurnsInThePrompt();
     void newChatClearsAndStopsARunningAnswer();
     void comparisonChangeClearsTheChatButAReloadOfTheSameDoesNot();
     void promptOverflowIsAnInlineErrorAndKeepsTheChat();
+    void staleOverflowIsDroppedAfterNewChatOrComparison();
     void engineOverflowCanBeRetriedWithoutOlderTurns();
     void emptyAnswerIsAnInlineErrorAndNotRemembered();
     void stoppedAnswerIsMarkedAndNotRemembered();
@@ -786,6 +789,41 @@ void ChatBridgeTests::requestCloseWhenReadyClosesAtOnce()
     QCOMPARE(bridge.state(), ChatBridge::State::Closing);
 }
 
+// The window may ask to close again while it waits for the load: that must neither block nor report twice.
+void ChatBridgeTests::repeatedRequestCloseWhileLoadingDoesNotBlock()
+{
+    SettingsFixture fixture;
+    auto probe = std::make_shared<Probe>();
+    std::promise<void> release;
+    auto released = release.get_future().share();
+    ChatBridge bridge(
+        [probe, released](const gui::ModelRequest&) -> gui::LoadResult
+        {
+            // Bounded, so a blocking requestClose() fails the timing check instead of hanging the test.
+            released.wait_for(std::chrono::seconds(2));
+            return gui::LoadedEngine{make_engine(probe), {}, 4096};
+        },
+        fixture.settings);
+    QSignalSpy close_ready(&bridge, &ChatBridge::closeReady);
+
+    bridge.requestClose();
+    QElapsedTimer timer;
+    timer.start();
+    bridge.requestClose();
+    bridge.requestClose();
+    QVERIFY2(timer.elapsed() < 500, "a repeated requestClose() waited for the load on the GUI thread");
+    QCOMPARE(bridge.state(), ChatBridge::State::Closing);
+    QVERIFY(bridge.closingWaitsForLoad());
+    QCOMPARE(close_ready.count(), 0);
+
+    release.set_value();
+    QTRY_COMPARE(close_ready.count(), 1);
+    QVERIFY(probe->destroyed.load());
+    bridge.requestClose(); // already closed: nothing more to report
+    QTest::qWait(30);
+    QCOMPARE(close_ready.count(), 1);
+}
+
 void ChatBridgeTests::multiTurnKeepsEarlierTurnsInThePrompt()
 {
     auto probe = std::make_shared<Probe>();
@@ -927,6 +965,41 @@ void ChatBridgeTests::promptOverflowIsAnInlineErrorAndKeepsTheChat()
     QCOMPARE(messages.rowCount(), 4);
     QCOMPARE(row_value(messages, 3, ChatMessageModel::ErrorKindRole).value<ChatMessageModel::ErrorKind>(),
              ChatMessageModel::ErrorKind::Overflow);
+    QTRY_COMPARE(finished.count(), 3);
+
+    // The failed retry forgot nothing: the next question still carries the first exchange.
+    bridge.setComparison(comparison(QStringLiteral("small"), QStringLiteral("A")));
+    QVERIFY(bridge.ask(QStringLiteral("q3")));
+    QTRY_COMPARE(finished.count(), 4);
+    const auto next = probe->prompt(1);
+    QVERIFY(next.find("q1") != std::string::npos);
+    QVERIFY(next.find("answer 1") != std::string::npos);
+    QVERIFY(next.find("q3") != std::string::npos);
+}
+
+// A budget Overflow is reported queued; a new chat or comparison before it arrives makes it stale.
+void ChatBridgeTests::staleOverflowIsDroppedAfterNewChatOrComparison()
+{
+    auto probe = std::make_shared<Probe>();
+    ChatBridge bridge(make_engine(probe), QStringLiteral("fake"), nullptr, 1200);
+    QSignalSpy finished(&bridge, &ChatBridge::answerFinished);
+    const auto too_large = QString(2000, QLatin1Char('x'));
+
+    bridge.setComparison(comparison(too_large, QStringLiteral("A")));
+    QVERIFY(bridge.ask(QStringLiteral("q1"))); // an inline Overflow, reported after this returns
+    bridge.newChat();
+    QTest::qWait(30);
+    QCOMPARE(finished.count(), 0);
+
+    QVERIFY(bridge.ask(QStringLiteral("q2")));
+    bridge.setComparison(comparison(too_large, QStringLiteral("B")));
+    QTest::qWait(30);
+    QCOMPARE(finished.count(), 0);
+
+    // Still reported when nothing intervenes.
+    QVERIFY(bridge.ask(QStringLiteral("q3")));
+    QTRY_COMPARE(finished.count(), 1);
+    QCOMPARE(outcome_of(finished, 0), ChatBridge::Outcome::ContextOverflow);
 }
 
 // E9 from the engine: the estimate let the prompt through, the engine refused it, and the retry drops history.
@@ -1142,7 +1215,7 @@ void ChatBridgeTests::contextSectionsBytesAndBudgetAreExposed()
     auto probe = std::make_shared<Probe>();
     ChatBridge bridge(make_engine(probe), QStringLiteral("fake"), &fixture.settings, 4096);
     QVERIFY(bridge.contextSections().isEmpty());
-    QCOMPARE(bridge.contextBytes(), 0);
+    QVERIFY(bridge.contextBytes().isNull()); // no context: unknown, not 0
 
     QSignalSpy changed(&bridge, &ChatBridge::contextChanged);
     bridge.setComparison(comparison(QStringLiteral("line"), QStringLiteral("A")));
@@ -1154,7 +1227,8 @@ void ChatBridgeTests::contextSectionsBytesAndBudgetAreExposed()
              (QStringList{QStringLiteral("DATA"), QStringLiteral("line")}));
     // The fixed part of every prompt: the system instructions plus the context.
     const auto system = assistant::system_instructions(assistant::ContextMode::Comparison, {});
-    QCOMPARE(bridge.contextBytes(), static_cast<int>(system.size() + std::string("\n\nCONTEXT\nline\n").size()));
+    QCOMPARE(bridge.contextBytes(),
+             QVariant(static_cast<int>(system.size() + std::string("\n\nCONTEXT\nline\n").size())));
     // The prompt budget in bytes: (n_ctx - answer tokens) tokens back through the bytes / 2.5 + 10 % estimate.
     QCOMPARE(bridge.contextBudgetBytes(), QVariant((4096 - 1024) * 25 / 11));
     QVERIFY(changed.count() >= 1);

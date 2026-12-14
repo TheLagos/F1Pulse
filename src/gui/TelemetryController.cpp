@@ -558,9 +558,9 @@ auto TelemetryController::brakeSeries() const -> QVariant
     return m_view ? QVariant::fromValue(m_view->brake) : QVariant{};
 }
 
-auto TelemetryController::lapDistance() const -> double
+auto TelemetryController::lapDistance() const -> QVariant
 {
-    return m_view ? m_view->lap_distance_m : 0.0;
+    return m_view ? QVariant(m_view->lap_distance_m) : QVariant{};
 }
 
 auto TelemetryController::solo() const -> bool
@@ -907,13 +907,15 @@ void TelemetryController::buildLapRows()
     }
     const auto code_a = m_driver_a.toStdString();
     const auto code_b = m_driver_b.toStdString();
+    // S18B: a view whose B has no trace shows A only, so its lap list has the solo shape too.
+    const bool single = solo() || (m_view && m_view->b_missing_telemetry);
     for (const int lap : m_session->lap_numbers(code_a))
     {
         QVariantList events;
         for (const auto& event : telemetry::lap_events(*m_session, lap))
         {
             // Race-wide events, and pit events of the shown drivers only.
-            if (event.driver && *event.driver != code_a && (solo() || *event.driver != code_b))
+            if (event.driver && *event.driver != code_a && (single || *event.driver != code_b))
             {
                 continue;
             }
@@ -922,7 +924,7 @@ void TelemetryController::buildLapRows()
                 {QStringLiteral("driver"), event.driver ? QVariant(to_qstring(*event.driver)) : QVariant()}};
         }
         const auto timing_a = m_session->recorded_timing(code_a, lap);
-        const auto timing_b = solo() ? std::nullopt : m_session->recorded_timing(code_b, lap);
+        const auto timing_b = single ? std::nullopt : m_session->recorded_timing(code_b, lap);
         // S04: a pit stop on the lap measures the stop, not the driving.
         std::optional<double> delta;
         if (timing_a && timing_b && !pitted(*timing_a) && !pitted(*timing_b) && finite(timing_a->lap_seconds) &&
@@ -930,13 +932,21 @@ void TelemetryController::buildLapRows()
         {
             delta = *timing_a->lap_seconds - *timing_b->lap_seconds;
         }
-        const auto warnings = lap == m_lap && m_view ? static_cast<int>(m_warnings.size())
-                                                     : table_warnings(timing_a) + table_warnings(timing_b);
+        // A real 0 is a value; null only when nothing tells: no loaded view and no shared-table row for A.
+        QVariant warnings;
+        if (lap == m_lap && m_view)
+        {
+            warnings = static_cast<int>(m_warnings.size());
+        }
+        else if (timing_a)
+        {
+            warnings = table_warnings(timing_a) + table_warnings(timing_b);
+        }
         m_lap_rows << QVariantMap{{QStringLiteral("lap"), lap},
                                   {QStringLiteral("events"), events},
                                   {QStringLiteral("delta"), delta ? QVariant(signed_delta(delta)) : QVariant()},
                                   {QStringLiteral("sign"), delta_sign(delta)},
-                                  {QStringLiteral("warnings"), warnings > 0 ? QVariant(warnings) : QVariant()}};
+                                  {QStringLiteral("warnings"), warnings}};
     }
 }
 

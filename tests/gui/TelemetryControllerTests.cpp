@@ -157,7 +157,7 @@ void TelemetryControllerTests::loadsRaceAndShowsDefaultComparison()
     const auto speed = controller.speedSeries().value<ChartSeries>();
     QVERIFY(speed.a && speed.b);
     QCOMPARE(speed.a->distance_m.size(), std::size_t{3});
-    QCOMPARE(controller.lapDistance(), 40.0);
+    QCOMPARE(controller.lapDistance(), QVariant(40.0));
 
     // The selection was announced without a context while the lap loaded, then with the context document.
     QCOMPARE(comparisons.count(), 2);
@@ -215,7 +215,7 @@ void TelemetryControllerTests::lapErrorSetsErrorState()
     QVERIFY(controller.errorText().contains(QStringLiteral("InvalidJson")));
     QVERIFY(controller.timingRows().isEmpty());
     QVERIFY(!controller.speedSeries().isValid());
-    QCOMPARE(controller.lapDistance(), 0.0);
+    QVERIFY(controller.lapDistance().isNull()); // no view: unknown, not 0
     QCOMPARE(comparisons.count(), 1);
     // The chat has no context for a failed lap.
     QVERIFY(!comparisons.at(0).at(0).value<ComparisonContext>().doc);
@@ -326,8 +326,8 @@ void TelemetryControllerTests::localRaceMatchesCliContext()
         QCOMPARE(row(summary, i).value(QStringLiteral("a")).toString(), summary_a.at(i));
         QCOMPARE(row(summary, i).value(QStringLiteral("b")).toString(), summary_b.at(i));
     }
-    QVERIFY(controller.warnings().isEmpty());   // both laps: clean timing, full coverage, no diagnostics
-    QVERIFY(controller.lapDistance() > 5000.0); // Silverstone is about 5.9 km
+    QVERIFY(controller.warnings().isEmpty());              // both laps: clean timing, full coverage, no diagnostics
+    QVERIFY(controller.lapDistance().toDouble() > 5000.0); // Silverstone is about 5.9 km
 
     // STATES.md: HAM's lap 3 sets the sector boundaries at about 1,815 m and 4,230 m; rain on laps 18-38 and 44-45.
     const auto boundaries = controller.sectorBar().toMap().value(QStringLiteral("boundaries")).toList();
@@ -449,7 +449,8 @@ void TelemetryControllerTests::lapRowsCarryEventsDeltaAndWarnings()
     QCOMPARE(kinds(row(laps, 0)), QStringList{QStringLiteral("Start:ALL")});
     QCOMPARE(row(laps, 0).value(QStringLiteral("delta")).toString(), QStringLiteral("-1.000"));
     QCOMPARE(row(laps, 0).value(QStringLiteral("sign")).toInt(), -1);
-    QVERIFY(row(laps, 0).value(QStringLiteral("warnings")).isNull());
+    // A clean lap has zero warnings, a known value: 0, not null.
+    QCOMPARE(row(laps, 0).value(QStringLiteral("warnings")), QVariant(0));
 
     QCOMPARE(kinds(row(laps, 1)), QStringList{QStringLiteral("Rain:ALL")});
     QCOMPARE(row(laps, 1).value(QStringLiteral("delta")).toString(), QStringLiteral("-2.000"));
@@ -531,6 +532,12 @@ void TelemetryControllerTests::sectorBarMatchesTheTimingRows()
 void TelemetryControllerTests::driverBWithoutTraceLooksSolo()
 {
     RaceDir race;
+    // VER's lap 3 time is deleted; VER pits in on lap 4, the lap whose trace is missing.
+    race.write("session_laptimes.json", R"({
+        "drv":["HAM","HAM","VER","VER"],"lap":[3,4,3,4],"time":[90,91,92,93],
+        "s1":[29,30,31,31],"s2":[36,36,36,37],"s3":[25,25,25,25],
+        "del":[false,false,true,false],"pin":["None","None","None",3600.5],"pout":[null,null,null,null]
+    })");
     QVERIFY(QFile::remove(QString::fromStdWString((race.root() / "VER" / "4_tel.json").wstring())));
     TelemetryController controller(race.root());
     QTRY_COMPARE(controller.state(), State::Ready);
@@ -551,9 +558,32 @@ void TelemetryControllerTests::driverBWithoutTraceLooksSolo()
     QVERIFY(context.mode == f1_pulse::assistant::ContextMode::Solo);
     QCOMPARE(context.key, QStringLiteral("HAM|VER|4"));
 
+    // The lap list has the solo shape too: no B deltas, no B-only events, no B table warnings.
+    const auto event_drivers = [](const QVariantMap& lap_row)
+    {
+        QStringList result;
+        for (const auto& event : lap_row.value(QStringLiteral("events")).toList())
+        {
+            result << event.toMap().value(QStringLiteral("driver")).toString();
+        }
+        return result;
+    };
+    const auto missing_rows = controller.lapRows();
+    QCOMPARE(missing_rows.size(), 2);
+    for (const auto& lap_row : missing_rows)
+    {
+        QVERIFY(lap_row.toMap().value(QStringLiteral("delta")).isNull());
+        QCOMPARE(lap_row.toMap().value(QStringLiteral("sign")).toInt(), 0);
+        QVERIFY(!event_drivers(lap_row.toMap()).contains(QStringLiteral("VER")));
+    }
+    QCOMPARE(row(missing_rows, 0).value(QStringLiteral("warnings")), QVariant(0)); // VER's deleted lap 3 is not counted
+
     controller.select(QStringLiteral("HAM"), QStringLiteral("VER"), 3);
     QTRY_COMPARE(controller.state(), State::Ready);
     QVERIFY(!controller.bMissingTelemetry());
+    const auto pair_rows = controller.lapRows();
+    QCOMPARE(row(pair_rows, 0).value(QStringLiteral("delta")).toString(), QStringLiteral("-2.000"));
+    QVERIFY(event_drivers(row(pair_rows, 1)).contains(QStringLiteral("VER")));
 }
 
 void TelemetryControllerTests::trackOutlineAndPositionsAreNormalised()

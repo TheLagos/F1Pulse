@@ -71,8 +71,12 @@ auto Conversation::build_prompt(std::string_view question, std::size_t n_ctx, st
 auto Conversation::retry_without_older(std::string_view question, std::size_t n_ctx, std::size_t answer_budget)
     -> std::expected<BuiltPrompt, PromptError>
 {
-    clear();
-    return build_prompt(question, n_ctx, answer_budget, 0);
+    auto built = build_prompt(question, n_ctx, answer_budget, 0);
+    if (built)
+    {
+        clear(); // only once the retry can go ahead: a failed retry keeps the chat's history
+    }
+    return built;
 }
 
 void Conversation::clear()

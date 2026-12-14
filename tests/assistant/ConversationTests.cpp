@@ -135,6 +135,24 @@ TEST_SUITE("conversation")
         CHECK(conversation.turns().size() == 1);
     }
 
+    TEST_CASE("a failed retry_without_older keeps every earlier turn")
+    {
+        auto conversation = three_turns();
+        constexpr std::size_t answer_budget = 100;
+        const auto failed =
+            conversation.retry_without_older("next?", tokens_with(0) + answer_budget - 1, answer_budget);
+        REQUIRE_FALSE(failed.has_value());
+        CHECK(failed.error() == PromptError::ContextOverflow);
+        CHECK(conversation.turns().size() == 3);
+
+        // The next question still carries the earlier turns.
+        const auto next = conversation.build_prompt("later?", 8192, 512, 4);
+        REQUIRE(next.has_value());
+        CHECK(next->history_turns == 3);
+        CHECK(contains(next->prompt, "question one"));
+        CHECK(contains(next->prompt, "answer three"));
+    }
+
     TEST_CASE("clear removes every turn and keeps the system turn and the context")
     {
         auto conversation = three_turns();

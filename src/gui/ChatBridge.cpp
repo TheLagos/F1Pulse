@@ -186,11 +186,11 @@ auto ChatBridge::contextSections() const -> QVariantList
     return sections;
 }
 
-auto ChatBridge::contextBytes() const -> int
+auto ChatBridge::contextBytes() const -> QVariant
 {
     if (!m_comparison.doc)
     {
-        return 0;
+        return {}; // unknown without a context, never 0
     }
     return static_cast<int>(systemText().size() + context_heading.size() + m_comparison.doc->text.size());
 }
@@ -360,6 +360,10 @@ bool ChatBridge::reloadModel()
 
 void ChatBridge::requestClose()
 {
+    if (m_closing_waits_for_load)
+    {
+        return; // already waiting for the load; onLoaded() reports the close
+    }
     if (!m_shut_down && m_state == State::Loading)
     {
         // llama.cpp cannot be interrupted: finish closing when the load reports, in onLoaded().
@@ -369,7 +373,16 @@ void ChatBridge::requestClose()
         return;
     }
     shutdown();
-    emit closeReady();
+    reportCloseReady();
+}
+
+void ChatBridge::reportCloseReady()
+{
+    if (!m_close_reported)
+    {
+        m_close_reported = true;
+        emit closeReady();
+    }
 }
 
 void ChatBridge::shutdown()
@@ -453,7 +466,7 @@ void ChatBridge::onLoaded(std::uint64_t load_id, LoadResult result)
             const auto discarded = std::move(result); // release the engine before reporting the close
         }
         shutdown();
-        emit closeReady();
+        reportCloseReady();
         return;
     }
     if (!result)
@@ -592,14 +605,19 @@ void ChatBridge::overflow(const QString& detail)
     m_messages.fail(m_answer_row, ChatMessageModel::ErrorKind::Overflow, detail);
     m_can_retry = true;
     // Queued, like an engine's events: the caller (the v0.1 panel) adds its pending row after ask() returns.
+    // It takes a request id like a submitted answer, so a new chat, comparison or question makes it stale (T3).
+    const auto request_id = m_next_request_id++;
+    m_current_request_id = request_id;
     QMetaObject::invokeMethod(
         this,
-        [this, detail]
+        [this, request_id, detail]
         {
-            if (!m_shut_down)
+            if (m_shut_down || request_id != m_current_request_id)
             {
-                emit answerFinished(Outcome::ContextOverflow, detail);
+                return;
             }
+            m_current_request_id = 0;
+            emit answerFinished(Outcome::ContextOverflow, detail);
         },
         Qt::QueuedConnection);
 }
@@ -618,6 +636,7 @@ void ChatBridge::cancelActive()
 void ChatBridge::clearChat()
 {
     cancelActive();
+    m_current_request_id = 0; // also makes a queued Overflow report stale
     m_conversation.clear();
     m_messages.clear();
     m_answer_row = -1;

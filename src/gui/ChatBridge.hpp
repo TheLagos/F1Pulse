@@ -65,8 +65,8 @@ class ChatBridge final : public QObject
     Q_PROPERTY(QString contextLabel READ contextLabel NOTIFY contextChanged)
     /// The context document as a list of {title, lines}; empty without a context.
     Q_PROPERTY(QVariantList contextSections READ contextSections NOTIFY contextChanged)
-    /// Bytes of the fixed part of every prompt: the system instructions and the context.
-    Q_PROPERTY(int contextBytes READ contextBytes NOTIFY contextBudgetChanged)
+    /// Bytes of the fixed part of every prompt: the system instructions and the context; null without a context.
+    Q_PROPERTY(QVariant contextBytes READ contextBytes NOTIFY contextBudgetChanged)
     /// Bytes the prompt may take with the loaded context size after the answer's tokens; null while no model is
     /// loaded. Uses the same bytes / 2.5 + 10 % estimate as the prompt budget.
     Q_PROPERTY(QVariant contextBudgetBytes READ contextBudgetBytes NOTIFY contextBudgetChanged)
@@ -127,7 +127,7 @@ class ChatBridge final : public QObject
     auto hasContext() const -> bool;
     auto contextLabel() const -> QString;
     auto contextSections() const -> QVariantList;
-    auto contextBytes() const -> int;
+    auto contextBytes() const -> QVariant;
     auto contextBudgetBytes() const -> QVariant;
     auto messages() -> ChatMessageModel*;
     auto errorKind() const -> ErrorKind;
@@ -165,7 +165,8 @@ class ChatBridge final : public QObject
     Q_INVOKABLE bool reloadModel();
 
     /// Closes without blocking the GUI thread: during a load, waits for its result (closingWaitsForLoad), then
-    /// shuts down; otherwise shuts down at once. Emits closeReady() when nothing is running any more.
+    /// shuts down; otherwise shuts down at once. Emits closeReady() once, when nothing is running any more; a
+    /// repeated call while waiting for the load, or after the close, does nothing.
     Q_INVOKABLE void requestClose();
 
     /// Idempotent: closes admission, cancels, joins the loader thread, joins the inference worker, then releases
@@ -190,6 +191,8 @@ class ChatBridge final : public QObject
     void setState(State state, QString status_text = {});
     void setError(ErrorKind kind, QString detail = {}, QVariant required = {}, QVariant available = {});
     void startLoad(const ModelRequest& request);
+    /// Emits closeReady() the first time only.
+    void reportCloseReady();
     void onLoaded(std::uint64_t load_id, LoadResult result);
     void onEvent(std::uint64_t request_id, const ai::GenerationEvent& event);
     void watchAnswerSettings();
@@ -224,6 +227,7 @@ class ChatBridge final : public QObject
     std::uint64_t m_current_request_id{0};
     bool m_shut_down{false};
     bool m_closing_waits_for_load{false};
+    bool m_close_reported{false};
     EngineLoader m_engine_loader;
     AppSettings* m_settings{nullptr};
     std::uint64_t m_load_id{0}; // results of any other load are dropped

@@ -47,7 +47,8 @@ class Conversation
     auto build_prompt(std::string_view question, std::size_t n_ctx, std::size_t answer_budget,
                       std::size_t max_history) const -> std::expected<BuiltPrompt, PromptError>;
 
-    /// Forgets every earlier turn, then builds the prompt for `question` from the context alone.
+    /// Builds the prompt for `question` from the context alone and, if it fits, forgets every earlier turn.
+    /// On ContextOverflow the turns are kept.
     auto retry_without_older(std::string_view question, std::size_t n_ctx, std::size_t answer_budget)
         -> std::expected<BuiltPrompt, PromptError>;
 
