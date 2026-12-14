@@ -8,3 +8,4 @@ CMakeLists.txt text eol=lf
 *.json text eol=lf
 *.md text eol=lf
 *.ps1 text eol=crlf
+tests/**/golden/*.txt text eol=lf

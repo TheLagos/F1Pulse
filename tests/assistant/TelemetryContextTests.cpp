@@ -123,8 +123,8 @@ auto read_golden() -> std::string
     std::ifstream in(F1_ASSISTANT_GOLDEN_CONTEXT, std::ios::binary);
     REQUIRE(in);
     std::string text{std::istreambuf_iterator<char>(in), std::istreambuf_iterator<char>()};
-    // A Windows checkout may store the text file with CRLF; the rendered context only ever uses LF.
-    std::erase(text, '\r');
+    // .gitattributes keeps golden files LF on every checkout, so the bytes compare as they are.
+    CHECK(text.find('\r') == std::string::npos);
     return text;
 }
 } // namespace
