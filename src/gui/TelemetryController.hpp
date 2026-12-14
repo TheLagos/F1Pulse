@@ -11,11 +11,15 @@
 #include <QVariant>
 #include <QVariantList>
 
+#include <array>
 #include <cstdint>
 #include <expected>
 #include <filesystem>
 #include <memory>
+#include <optional>
 #include <string>
+#include <utility>
+#include <vector>
 
 namespace f1_pulse::gui
 {
@@ -26,15 +30,44 @@ struct ChartSeries
     std::shared_ptr<const telemetry::DistanceSeries> b;
 };
 
+/// Maps the source's planar coordinates into the unit square: scaled by the longer side of A's bounds, the shorter
+/// axis centred. y keeps the source's direction.
+struct TrackFrame
+{
+    double min_x{};
+    double min_y{};
+    double scale{1.0};
+    double offset_x{};
+    double offset_y{};
+};
+
 /// Everything the view needs for one selection. Built on the thread pool, consumed on the GUI thread.
+/// Solo (no driver B) and a driver B without a trace both leave `comparison.b` empty and `has_b` false.
 struct LapView
 {
     telemetry::LapComparison comparison;
+    bool has_b{false};
+    bool b_missing_telemetry{false};                      // driver B was selected but has no trace for the lap (E3)
     std::shared_ptr<const assistant::ContextDoc> context; // the chat's grounding document
+    assistant::ContextMode mode{assistant::ContextMode::Comparison};
     ChartSeries speed;
     ChartSeries throttle;
     ChartSeries brake;
     double lap_distance_m{0.0};
+    std::optional<std::array<double, 2>> sector_boundaries; // from A's trace and A's recorded S1, S2
+    std::vector<telemetry::Span> gaps_a;
+    std::vector<telemetry::Span> gaps_b;
+    telemetry::TrackOutline outline;     // A's, decimated for drawing
+    telemetry::TrackOutline positions_a; // A's, every usable sample
+    telemetry::TrackOutline positions_b; // B's, every usable sample; empty without B
+    std::optional<TrackFrame> frame;     // nullopt when A has no usable positions
+};
+
+/// The loaded Race and the drivers whose files cannot be read, as {code, reason}. Built on the thread pool.
+struct RaceData
+{
+    std::shared_ptr<const telemetry::Session> session;
+    std::vector<std::pair<std::string, std::string>> unavailable;
 };
 
 /// Loads the Race and the selected lap pair off the GUI thread and exposes display-ready values to QML
@@ -58,6 +91,22 @@ class TelemetryController final : public QObject
     Q_PROPERTY(QVariant throttleSeries READ throttleSeries NOTIFY viewChanged)
     Q_PROPERTY(QVariant brakeSeries READ brakeSeries NOTIFY viewChanged)
     Q_PROPERTY(double lapDistance READ lapDistance NOTIFY viewChanged)
+    /// Driver B is None: a single-driver view.
+    Q_PROPERTY(bool solo READ solo NOTIFY selectionChanged)
+    /// Driver B has no trace for the lap: the view is shaped like solo and the first warning says so (S18B).
+    Q_PROPERTY(bool bMissingTelemetry READ bMissingTelemetry NOTIFY viewChanged)
+    /// [{code, reason}] for drivers whose files cannot be read (S03); they stay in `drivers` but cannot be selected.
+    Q_PROPERTY(QVariantList unavailableDrivers READ unavailableDrivers NOTIFY raceChanged)
+    /// One row per lap of driver A: {lap, events: [{kind, driver|null}], delta|null, sign, warnings|null} (S04).
+    Q_PROPERTY(QVariantList lapRows READ lapRows NOTIFY viewChanged)
+    /// null, or {boundaries: [m, m], sectors: [{label, value|null, text|null, sign}] x 3}.
+    Q_PROPERTY(QVariant sectorBar READ sectorBar NOTIFY viewChanged)
+    /// {a: [{start, end}], b: [...]}: stretches in metres with no sample for at least 50 m (S05).
+    Q_PROPERTY(QVariant gapSpans READ gapSpans NOTIFY viewChanged)
+    /// [{x, y}] of driver A's lap in the unit square; empty without positions.
+    Q_PROPERTY(QVariantList trackOutline READ trackOutline NOTIFY viewChanged)
+    /// [{x, y, angle}] at each sector boundary; angle is the track direction in radians in the same frame.
+    Q_PROPERTY(QVariantList sectorTicks READ sectorTicks NOTIFY viewChanged)
 
   public:
     enum class State
@@ -99,10 +148,23 @@ class TelemetryController final : public QObject
     auto brakeSeries() const -> QVariant;
     /// Shared chart X extent in metres: the furthest kept sample of any shown series; 0 without a view.
     auto lapDistance() const -> double;
+    auto solo() const -> bool;
+    auto bMissingTelemetry() const -> bool;
+    auto unavailableDrivers() const -> QVariantList;
+    auto lapRows() const -> QVariantList;
+    auto sectorBar() const -> QVariant;
+    auto gapSpans() const -> QVariant;
+    auto trackOutline() const -> QVariantList;
+    auto sectorTicks() const -> QVariantList;
 
-    /// Selects a comparison. Unknown drivers are ignored. The lap list follows driver A; a lap driver A did not
-    /// record falls back to driver A's first lap. Supersedes any comparison still loading.
+    /// Selects a comparison; an empty `driver_b` selects driver A alone. Unknown and unavailable drivers are
+    /// ignored. The lap list follows driver A; a lap driver A did not record falls back to driver A's first lap.
+    /// Supersedes any comparison still loading.
     Q_INVOKABLE void select(const QString& driver_a, const QString& driver_b, int lap);
+
+    /// Where `driver` (A or B) was at `distance` metres, as {x, y} in trackOutline's frame; null for another
+    /// driver, without positions, or outside the driver's sampled distance.
+    Q_INVOKABLE QVariant positionAt(const QString& driver, double distance) const;
 
     /// Idempotent: drops every later result and waits for running pool tasks.
     void shutdown();
@@ -118,18 +180,26 @@ class TelemetryController final : public QObject
 
   private:
     void setState(State state, QString error_text = {});
-    void onRaceLoaded(const std::expected<std::shared_ptr<const telemetry::Session>, std::string>& result);
+    void onRaceLoaded(const std::expected<RaceData, std::string>& result);
     void onLapLoaded(std::uint64_t selection_id, const std::expected<LapView, std::string>& result);
     void clearView();
-    /// Names the current selection {A, B, lap}: a different key starts a new chat.
+    /// Fills the rows for a view without driver B (solo, or B has no trace), then finishView().
+    void showSingle();
+    /// Publishes the loaded view: lap rows, Ready, viewChanged and the chat's comparison.
+    void finishView();
+    void buildLapRows();
+    /// Names the current selection {A, B, lap}: a different key starts a new chat. B is empty in solo mode.
     auto comparisonKey() const -> QString;
-    auto comparisonLabel() const -> QString;
+    /// "HAM vs VER · Lap 3", or "HAM · Lap 3" when only driver A is shown.
+    auto comparisonLabel(bool single) const -> QString;
 
     std::filesystem::path m_race_root;
     State m_state{State::LoadingRace};
     QString m_error_text;
     std::shared_ptr<const telemetry::Session> m_session;
     QStringList m_drivers;
+    QVariantList m_unavailable_drivers;
+    QStringList m_unavailable_codes;
     QVariantList m_laps;
     QString m_driver_a;
     QString m_driver_b;
@@ -138,6 +208,7 @@ class TelemetryController final : public QObject
     std::shared_ptr<const LapView> m_view;
     QVariantList m_timing_rows;
     QVariantList m_summary_rows;
+    QVariantList m_lap_rows;
     QStringList m_warnings;
     bool m_closed{false};
     QThreadPool m_pool; // declared last: destroyed (and waited for) first

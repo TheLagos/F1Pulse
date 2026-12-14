@@ -7,6 +7,7 @@
 #include <QTemporaryDir>
 #include <QtTest>
 
+#include <cmath>
 #include <filesystem>
 #include <string>
 
@@ -42,6 +43,11 @@ constexpr auto ver_laps = R"({
 
 constexpr auto trace = R"({"tel":{"time":[0,0.5,1],"distance":[0,20,40],"speed":[300,310,305],
     "throttle":[100,60,100],"brake":[0,1,0]}})";
+
+// A trace that reaches both sector boundaries of lap 3 (S1 29 s, S1+S2 65 s) at 1,800 m and 4,200 m, with positions
+// on a 1,000 x 500 rectangle and every sample more than 50 m from the next.
+constexpr auto rich_trace = R"({"tel":{"time":[0,29,65,90],"distance":[0,1800,4200,5800],"speed":[300,310,305,290],
+    "throttle":[100,60,100,90],"brake":[0,1,0,0],"x":[0,1000,1000,0],"y":[0,0,500,500]}})";
 
 /// A minimal valid Race in a temporary directory.
 class RaceDir
@@ -83,6 +89,17 @@ auto row(const QVariantList& rows, qsizetype index) -> QVariantMap
 {
     return rows.at(index).toMap();
 }
+
+auto point(const QVariant& value) -> QPointF
+{
+    const auto map = value.toMap();
+    return {map.value(QStringLiteral("x")).toDouble(), map.value(QStringLiteral("y")).toDouble()};
+}
+
+auto near(QPointF actual, QPointF expected) -> bool
+{
+    return std::abs(actual.x() - expected.x()) < 1e-9 && std::abs(actual.y() - expected.y()) < 1e-9;
+}
 } // namespace
 
 class TelemetryControllerTests final : public QObject
@@ -98,6 +115,12 @@ class TelemetryControllerTests final : public QObject
     void raceErrorSetsRaceErrorState();
     void shutdownDropsLaterResults();
     void localRaceMatchesCliContext();
+    void soloSelectionShowsDriverAOnly();
+    void lapRowsCarryEventsDeltaAndWarnings();
+    void sectorBarMatchesTheTimingRows();
+    void driverBWithoutTraceLooksSolo();
+    void trackOutlineAndPositionsAreNormalised();
+    void unavailableDriverIsListedWithItsReason();
 };
 
 void TelemetryControllerTests::loadsRaceAndShowsDefaultComparison()
@@ -306,11 +329,301 @@ void TelemetryControllerTests::localRaceMatchesCliContext()
     QVERIFY(controller.warnings().isEmpty());   // both laps: clean timing, full coverage, no diagnostics
     QVERIFY(controller.lapDistance() > 5000.0); // Silverstone is about 5.9 km
 
+    // STATES.md: HAM's lap 3 sets the sector boundaries at about 1,815 m and 4,230 m; rain on laps 18-38 and 44-45.
+    const auto boundaries = controller.sectorBar().toMap().value(QStringLiteral("boundaries")).toList();
+    QCOMPARE(boundaries.size(), 2);
+    qInfo() << "sector boundaries:" << boundaries.at(0).toDouble() << boundaries.at(1).toDouble();
+    QVERIFY(std::abs(boundaries.at(0).toDouble() - 1815.0) < 15.0);
+    QVERIFY(std::abs(boundaries.at(1).toDouble() - 4230.0) < 15.0);
+    QVERIFY(controller.unavailableDrivers().isEmpty());
+    QVERIFY(controller.trackOutline().size() > 100);
+    QCOMPARE(controller.sectorTicks().size(), 2);
+    QVERIFY(!controller.positionAt(QStringLiteral("VER"), 1000.0).isNull());
+    QStringList rain_laps;
+    for (const auto& lap_row : controller.lapRows())
+    {
+        for (const auto& event : lap_row.toMap().value(QStringLiteral("events")).toList())
+        {
+            if (event.toMap().value(QStringLiteral("kind")).toString() == QStringLiteral("Rain"))
+            {
+                rain_laps << lap_row.toMap().value(QStringLiteral("lap")).toString();
+            }
+        }
+    }
+    QCOMPARE(rain_laps.size(), 23);
+    QCOMPARE(rain_laps.first(), QStringLiteral("18"));
+    QCOMPARE(rain_laps.last(), QStringLiteral("45"));
+
     // The opening lap is not clean timing for either driver, so it feeds the warning badge.
     controller.select(QStringLiteral("HAM"), QStringLiteral("VER"), 1);
     QTRY_COMPARE_WITH_TIMEOUT(controller.state(), State::Ready, 20000);
     qInfo().noquote() << "lap 1 warnings:" << controller.warnings().join(QStringLiteral(" | "));
     QVERIFY(!controller.warnings().isEmpty());
+}
+
+void TelemetryControllerTests::soloSelectionShowsDriverAOnly()
+{
+    RaceDir race;
+    TelemetryController controller(race.root());
+    QTRY_COMPARE(controller.state(), State::Ready);
+    QVERIFY(!controller.solo());
+    QSignalSpy comparisons(&controller, &TelemetryController::comparisonChanged);
+
+    controller.select(QStringLiteral("HAM"), QString(), 4);
+    QVERIFY(controller.solo());
+    QCOMPARE(controller.driverB(), QString());
+    QTRY_COMPARE(controller.state(), State::Ready);
+    QVERIFY(!controller.bMissingTelemetry());
+
+    const auto timing = controller.timingRows();
+    QCOMPARE(row(timing, 0).value(QStringLiteral("a")).toString(), QStringLiteral("1:31.000"));
+    QVERIFY(row(timing, 0).value(QStringLiteral("b")).isNull());
+    QVERIFY(row(timing, 0).value(QStringLiteral("delta")).isNull());
+    QVERIFY(row(timing, 0).value(QStringLiteral("gap")).isNull());
+    QCOMPARE(row(timing, 0).value(QStringLiteral("sign")).toInt(), 0);
+    QVERIFY(row(controller.summaryRows(), 0).value(QStringLiteral("b")).isNull());
+    const auto speed = controller.speedSeries().value<ChartSeries>();
+    QVERIFY(speed.a && !speed.b);
+
+    // The lap list: A's laps, no deltas.
+    const auto laps = controller.lapRows();
+    QCOMPARE(laps.size(), 2);
+    QCOMPARE(row(laps, 0).value(QStringLiteral("lap")).toInt(), 3);
+    QVERIFY(row(laps, 0).value(QStringLiteral("delta")).isNull());
+
+    QCOMPARE(comparisons.count(), 2);
+    const auto loading = comparisons.at(0).at(0).value<ComparisonContext>();
+    QCOMPARE(loading.key, QStringLiteral("HAM||4"));
+    QVERIFY(loading.mode == f1_pulse::assistant::ContextMode::Solo);
+    const auto context = comparisons.at(1).at(0).value<ComparisonContext>();
+    QVERIFY(context.doc);
+    QCOMPARE(context.label, QStringLiteral("HAM · Lap 4"));
+    QVERIFY(context.mode == f1_pulse::assistant::ContextMode::Solo);
+    QVERIFY(context.doc->text.find("driver: HAM") != std::string::npos);
+    QVERIFY(context.doc->text.find("VER") == std::string::npos);
+
+    // Back to a pair.
+    controller.select(QStringLiteral("HAM"), QStringLiteral("VER"), 3);
+    QVERIFY(!controller.solo());
+    QTRY_COMPARE(controller.state(), State::Ready);
+    QCOMPARE(row(controller.timingRows(), 0).value(QStringLiteral("b")).toString(), QStringLiteral("1:32.000"));
+}
+
+void TelemetryControllerTests::lapRowsCarryEventsDeltaAndWarnings()
+{
+    RaceDir race;
+    // HAM's lap 4 is deleted; VER pits in on lap 4; lap 1 is the start; rain on lap 3.
+    race.write("session_laptimes.json", R"({
+        "drv":["HAM","HAM","HAM","VER","VER","VER"],"lap":[1,3,4,1,3,4],"time":[100,90,91,101,92,93],
+        "s1":[35,29,30,35,31,31],"s2":[40,36,36,40,36,37],"s3":[25,25,25,26,25,25],
+        "del":[false,false,true,false,false,false],"pin":["None","None","None","None","None",3600.5],
+        "pout":[null,null,null,null,null,null],"wR":[false,true,false,false,true,false]
+    })");
+    race.write("HAM/laptimes.json", R"({
+        "drv":["HAM","HAM","HAM"],"lap":[1,3,4],"time":[100,90,91],"s1":[35,29,30],"s2":[40,36,36],"s3":[25,25,25],
+        "del":[false,false,true],"pin":["None","None","None"],"pout":[null,null,null]
+    })");
+    race.write("VER/laptimes.json", R"({
+        "drv":["VER","VER","VER"],"lap":[1,3,4],"time":[101,92,93],"s1":[35,31,31],"s2":[40,36,37],"s3":[26,25,25],
+        "del":[false,false,false],"pin":["None","None",3600.5],"pout":[null,null,null]
+    })");
+    TelemetryController controller(race.root());
+    QTRY_COMPARE(controller.state(), State::Ready);
+    QCOMPARE(controller.lap(), 3);
+
+    const auto laps = controller.lapRows();
+    QCOMPARE(laps.size(), 3);
+    const auto kinds = [](const QVariantMap& lap_row)
+    {
+        QStringList result;
+        for (const auto& event : lap_row.value(QStringLiteral("events")).toList())
+        {
+            const auto map = event.toMap();
+            const auto driver = map.value(QStringLiteral("driver"));
+            result << map.value(QStringLiteral("kind")).toString() + QLatin1Char(':') +
+                          (driver.isNull() ? QStringLiteral("ALL") : driver.toString());
+        }
+        return result;
+    };
+    QCOMPARE(row(laps, 0).value(QStringLiteral("lap")).toInt(), 1);
+    QCOMPARE(kinds(row(laps, 0)), QStringList{QStringLiteral("Start:ALL")});
+    QCOMPARE(row(laps, 0).value(QStringLiteral("delta")).toString(), QStringLiteral("-1.000"));
+    QCOMPARE(row(laps, 0).value(QStringLiteral("sign")).toInt(), -1);
+    QVERIFY(row(laps, 0).value(QStringLiteral("warnings")).isNull());
+
+    QCOMPARE(kinds(row(laps, 1)), QStringList{QStringLiteral("Rain:ALL")});
+    QCOMPARE(row(laps, 1).value(QStringLiteral("delta")).toString(), QStringLiteral("-2.000"));
+
+    // The pit lap: no delta, the event names its driver; HAM's deleted time is one warning from the shared table.
+    QCOMPARE(kinds(row(laps, 2)), QStringList{QStringLiteral("PitIn:VER")});
+    QVERIFY(row(laps, 2).value(QStringLiteral("delta")).isNull());
+    QCOMPARE(row(laps, 2).value(QStringLiteral("sign")).toInt(), 0);
+    QCOMPARE(row(laps, 2).value(QStringLiteral("warnings")).toInt(), 1);
+
+    // The selected lap carries the full warning count of the loaded view.
+    controller.select(QStringLiteral("HAM"), QStringLiteral("VER"), 4);
+    QTRY_COMPARE(controller.state(), State::Ready);
+    QVERIFY(controller.warnings().size() > 1);
+    QCOMPARE(row(controller.lapRows(), 2).value(QStringLiteral("warnings")).toInt(), controller.warnings().size());
+
+    // Solo: A's events only, race-wide events stay.
+    controller.select(QStringLiteral("VER"), QString(), 4);
+    QTRY_COMPARE(controller.state(), State::Ready);
+    QCOMPARE(kinds(row(controller.lapRows(), 2)), QStringList{QStringLiteral("PitIn:VER")});
+    controller.select(QStringLiteral("HAM"), QString(), 4);
+    QTRY_COMPARE(controller.state(), State::Ready);
+    QVERIFY(kinds(row(controller.lapRows(), 2)).isEmpty());
+    QCOMPARE(kinds(row(controller.lapRows(), 0)), QStringList{QStringLiteral("Start:ALL")});
+}
+
+void TelemetryControllerTests::sectorBarMatchesTheTimingRows()
+{
+    RaceDir race;
+    TelemetryController controller(race.root());
+    QTRY_COMPARE(controller.state(), State::Ready);
+    QVERIFY(controller.sectorBar().isNull()); // the short trace never reaches S1: no boundaries, no bar
+
+    race.write("HAM/3_tel.json", rich_trace);
+    race.write("VER/3_tel.json", rich_trace);
+    controller.select(QStringLiteral("HAM"), QStringLiteral("VER"), 4);
+    QTRY_COMPARE(controller.state(), State::Ready);
+    controller.select(QStringLiteral("HAM"), QStringLiteral("VER"), 3);
+    QTRY_COMPARE(controller.state(), State::Ready);
+
+    const auto bar = controller.sectorBar().toMap();
+    QCOMPARE(bar.value(QStringLiteral("boundaries")).toList(), (QVariantList{1800.0, 4200.0}));
+    const auto sectors = bar.value(QStringLiteral("sectors")).toList();
+    QCOMPARE(sectors.size(), 3);
+    const auto timing = controller.timingRows();
+    for (qsizetype i = 0; i < 3; ++i)
+    {
+        const auto sector = sectors.at(i).toMap();
+        QCOMPARE(sector.value(QStringLiteral("label")).toString(), QStringLiteral("S%1").arg(i + 1));
+        QCOMPARE(sector.value(QStringLiteral("text")).toString(),
+                 row(timing, i + 1).value(QStringLiteral("delta")).toString());
+        QCOMPARE(sector.value(QStringLiteral("sign")).toInt(),
+                 row(timing, i + 1).value(QStringLiteral("sign")).toInt());
+    }
+    QCOMPARE(sectors.at(0).toMap().value(QStringLiteral("value")).toDouble(), -2.0);
+
+    // Solo: A's sector times.
+    controller.select(QStringLiteral("HAM"), QString(), 3);
+    QTRY_COMPARE(controller.state(), State::Ready);
+    const auto solo = controller.sectorBar().toMap().value(QStringLiteral("sectors")).toList();
+    QCOMPARE(solo.at(0).toMap().value(QStringLiteral("text")).toString(),
+             row(controller.timingRows(), 1).value(QStringLiteral("a")).toString());
+    QCOMPARE(solo.at(1).toMap().value(QStringLiteral("value")).toDouble(), 36.0);
+    QCOMPARE(solo.at(1).toMap().value(QStringLiteral("sign")).toInt(), 0);
+
+    // Gap spans: every rich sample is more than 50 m from the next; the short trace has none.
+    const auto gaps = controller.gapSpans().toMap();
+    const auto a_gaps = gaps.value(QStringLiteral("a")).toList();
+    QCOMPARE(a_gaps.size(), 3);
+    QCOMPARE(a_gaps.at(0).toMap().value(QStringLiteral("start")).toDouble(), 0.0);
+    QCOMPARE(a_gaps.at(0).toMap().value(QStringLiteral("end")).toDouble(), 1800.0);
+    QVERIFY(gaps.value(QStringLiteral("b")).toList().isEmpty());
+    controller.select(QStringLiteral("HAM"), QStringLiteral("VER"), 4);
+    QTRY_COMPARE(controller.state(), State::Ready);
+    QVERIFY(controller.gapSpans().toMap().value(QStringLiteral("a")).toList().isEmpty());
+}
+
+// E3 / S18B
+void TelemetryControllerTests::driverBWithoutTraceLooksSolo()
+{
+    RaceDir race;
+    QVERIFY(QFile::remove(QString::fromStdWString((race.root() / "VER" / "4_tel.json").wstring())));
+    TelemetryController controller(race.root());
+    QTRY_COMPARE(controller.state(), State::Ready);
+    QVERIFY(!controller.bMissingTelemetry());
+    QSignalSpy comparisons(&controller, &TelemetryController::comparisonChanged);
+
+    controller.select(QStringLiteral("HAM"), QStringLiteral("VER"), 4);
+    QTRY_COMPARE(controller.state(), State::Ready);
+    QVERIFY(controller.bMissingTelemetry());
+    QVERIFY(!controller.solo());
+    QCOMPARE(controller.driverB(), QStringLiteral("VER"));
+    QVERIFY(row(controller.timingRows(), 0).value(QStringLiteral("b")).isNull());
+    QVERIFY(!controller.speedSeries().value<ChartSeries>().b);
+    QCOMPARE(controller.warnings().first(),
+             QStringLiteral("VER has no telemetry on lap 4. Showing HAM only. Pick another lap to compare."));
+    const auto context = comparisons.last().at(0).value<ComparisonContext>();
+    QVERIFY(context.doc);
+    QVERIFY(context.mode == f1_pulse::assistant::ContextMode::Solo);
+    QCOMPARE(context.key, QStringLiteral("HAM|VER|4"));
+
+    controller.select(QStringLiteral("HAM"), QStringLiteral("VER"), 3);
+    QTRY_COMPARE(controller.state(), State::Ready);
+    QVERIFY(!controller.bMissingTelemetry());
+}
+
+void TelemetryControllerTests::trackOutlineAndPositionsAreNormalised()
+{
+    RaceDir race;
+    race.write("HAM/3_tel.json", rich_trace);
+    race.write("VER/3_tel.json", R"({"tel":{"time":[0,29,65,90],"distance":[0,1800,4200,5800],
+        "speed":[300,310,305,290],"throttle":[100,60,100,90],"brake":[0,1,0,0],
+        "x":[500,1000,1000,0],"y":[0,0,500,500]}})");
+    TelemetryController controller(race.root());
+    QTRY_COMPARE(controller.state(), State::Ready);
+
+    // 1,000 x 500 scales by 1,000; the shorter axis is centred: y = 0.25 ... 0.75.
+    const auto outline = controller.trackOutline();
+    QCOMPARE(outline.size(), 4);
+    QVERIFY(near(point(outline.at(0)), {0.0, 0.25}));
+    QVERIFY(near(point(outline.at(2)), {1.0, 0.75}));
+
+    const auto ticks = controller.sectorTicks();
+    QCOMPARE(ticks.size(), 2);
+    QVERIFY(near(point(ticks.at(0)), {1.0, 0.25}));
+    QVERIFY(near(point(ticks.at(1)), {1.0, 0.75}));
+    QVERIFY(std::isfinite(ticks.at(0).toMap().value(QStringLiteral("angle")).toDouble()));
+
+    // positionAt: inclusive at both ends of the lap, null outside it, per driver, in A's frame.
+    QVERIFY(near(point(controller.positionAt(QStringLiteral("HAM"), 0.0)), {0.0, 0.25}));
+    QVERIFY(near(point(controller.positionAt(QStringLiteral("HAM"), 5800.0)), {0.0, 0.75}));
+    QVERIFY(near(point(controller.positionAt(QStringLiteral("HAM"), 900.0)), {0.5, 0.25}));
+    QVERIFY(controller.positionAt(QStringLiteral("HAM"), -0.1).isNull());
+    QVERIFY(controller.positionAt(QStringLiteral("HAM"), 5800.1).isNull());
+    QVERIFY(near(point(controller.positionAt(QStringLiteral("VER"), 0.0)), {0.5, 0.25}));
+    QVERIFY(controller.positionAt(QStringLiteral("XXX"), 0.0).isNull());
+
+    // The short trace has no positions: no outline, no ticks, no points.
+    controller.select(QStringLiteral("HAM"), QStringLiteral("VER"), 4);
+    QTRY_COMPARE(controller.state(), State::Ready);
+    QVERIFY(controller.trackOutline().isEmpty());
+    QVERIFY(controller.sectorTicks().isEmpty());
+    QVERIFY(controller.positionAt(QStringLiteral("HAM"), 0.0).isNull());
+
+    // Solo: B has no position.
+    race.write("HAM/4_tel.json", rich_trace);
+    controller.select(QStringLiteral("HAM"), QString(), 3);
+    QTRY_COMPARE(controller.state(), State::Ready);
+    QVERIFY(!controller.positionAt(QStringLiteral("HAM"), 0.0).isNull());
+    QVERIFY(controller.positionAt(QStringLiteral("VER"), 0.0).isNull());
+}
+
+// E2 / S03
+void TelemetryControllerTests::unavailableDriverIsListedWithItsReason()
+{
+    RaceDir race;
+    race.write("VER/laptimes.json", "{");
+    TelemetryController controller(race.root());
+    QTRY_COMPARE(controller.state(), State::Ready);
+
+    QCOMPARE(controller.drivers(), (QStringList{QStringLiteral("HAM"), QStringLiteral("VER")}));
+    const auto unavailable = controller.unavailableDrivers();
+    QCOMPARE(unavailable.size(), 1);
+    QCOMPARE(row(unavailable, 0).value(QStringLiteral("code")).toString(), QStringLiteral("VER"));
+    QCOMPARE(row(unavailable, 0).value(QStringLiteral("reason")).toString(),
+             QStringLiteral("data unreadable (InvalidJson)"));
+
+    // The default selection avoids it: HAM alone.
+    QCOMPARE(controller.driverA(), QStringLiteral("HAM"));
+    QVERIFY(controller.solo());
+    controller.select(QStringLiteral("HAM"), QStringLiteral("VER"), 3); // ignored, like an unknown driver
+    QVERIFY(controller.solo());
+    controller.select(QStringLiteral("VER"), QString(), 3);
+    QCOMPARE(controller.driverA(), QStringLiteral("HAM"));
 }
 
 QTEST_GUILESS_MAIN(TelemetryControllerTests)
