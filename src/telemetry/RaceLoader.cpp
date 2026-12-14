@@ -399,11 +399,25 @@ auto member(const Json& object, std::string_view key) -> const Json*
     return iter == object.end() ? nullptr : &*iter;
 }
 
-/// An auxiliary column: an array parallel to `rows` rows, or nullptr when it is absent or malformed.
-auto optional_column(const Json& object, std::string_view key, std::size_t rows) -> const Json*
+struct AuxiliaryColumn
+{
+    const Json* values = nullptr; // an array parallel to the table's rows, or nullptr
+    bool malformed = false;       // the key is present, but its value is not such an array
+};
+
+/// Reads an auxiliary column. An absent key is silent; a present key that is not an array of `rows` cells is malformed.
+auto auxiliary_column(const Json& object, std::string_view key, std::size_t rows) -> AuxiliaryColumn
 {
     const auto* column = member(object, key);
-    return column && column->is_array() && column->size() == rows ? column : nullptr;
+    if (!column)
+    {
+        return {};
+    }
+    if (column->is_array() && column->size() == rows)
+    {
+        return {column, false};
+    }
+    return {nullptr, true};
 }
 
 auto string_value(const Json* value) -> const std::string*
@@ -708,7 +722,7 @@ auto load_session_timing(const fs::path& root, const DriverIndex& drivers) -> Re
     }
 
     const auto rows = columns->front()->size();
-    const auto* rainfall = optional_column(json->value, "wR", rows);
+    const auto rainfall = auxiliary_column(json->value, "wR", rows);
     std::map<LapKey, TimingRow> timing;
     for (std::size_t i = 0; i < rows; ++i)
     {
@@ -726,9 +740,18 @@ auto load_session_timing(const fs::path& root, const DriverIndex& drivers) -> Re
         {
             return std::unexpected(std::move(row.error()));
         }
-        if (rainfall && (*rainfall)[i].is_boolean())
+        row->rainfall_malformed = rainfall.malformed;
+        if (rainfall.values)
         {
-            row->timing.rainfall = (*rainfall)[i].get<bool>();
+            const auto& cell = (*rainfall.values)[i];
+            if (cell.is_boolean())
+            {
+                row->timing.rainfall = cell.get<bool>();
+            }
+            else
+            {
+                row->rainfall_malformed = !explicitly_missing(cell);
+            }
         }
         if (const auto [iter, inserted] = timing.emplace(*key, std::move(*row)); !inserted)
         {
@@ -843,8 +866,8 @@ auto read_trace(const RaceSource& source, const LapKey& key, const fs::path& fil
         return std::unexpected(columns.error());
     }
     const auto rows = columns->front()->size();
-    const auto* x = optional_column(*tel, "x", rows);
-    const auto* y = optional_column(*tel, "y", rows);
+    const std::array positions{auxiliary_column(*tel, "x", rows), auxiliary_column(*tel, "y", rows)};
+    std::array malformed_position{positions[0].malformed, positions[1].malformed};
     TelemetryTrace trace{source, key, file, {}, {}};
     trace.samples.reserve(rows);
     std::array<bool, trace_fields.size()> invalid{};
@@ -871,10 +894,21 @@ auto read_trace(const RaceSource& source, const LapKey& key, const fs::path& fil
         }
         sample.brake_active = exact_brake_state((*(*columns)[4])[i], json->bytes);
         invalid[4] |= !sample.brake_active.has_value();
-        if (x && y)
+        std::array<std::optional<double>, 2> position;
+        for (std::size_t axis = 0; axis < positions.size(); ++axis)
         {
-            sample.x = finite_number((*x)[i]);
-            sample.y = finite_number((*y)[i]);
+            if (positions[axis].values)
+            {
+                const auto& cell = (*positions[axis].values)[i];
+                position[axis] = finite_number(cell);
+                malformed_position[axis] |= !position[axis] && !explicitly_missing(cell);
+            }
+        }
+        // A position needs both coordinates, so a single usable column is not read.
+        if (positions[0].values && positions[1].values)
+        {
+            sample.x = position[0];
+            sample.y = position[1];
         }
         trace.samples.push_back(sample);
     }
@@ -883,6 +917,14 @@ auto read_trace(const RaceSource& source, const LapKey& key, const fs::path& fil
         if (invalid[channel])
         {
             trace.diagnostics.push_back({trace_diagnostics[channel], key, file, std::string(trace_fields[channel])});
+        }
+    }
+    constexpr std::array position_fields{"x", "y"};
+    for (std::size_t axis = 0; axis < positions.size(); ++axis)
+    {
+        if (malformed_position[axis])
+        {
+            trace.diagnostics.push_back({DiagnosticCode::MalformedValue, key, file, position_fields[axis]});
         }
     }
     return trace;
@@ -1031,6 +1073,12 @@ auto load_lap(const Session& session, std::string_view driver_code, int lap_numb
         {
             lap.diagnostics.push_back({DiagnosticCode::ExtraDriverRow, row.first, file, {}});
         }
+    }
+    // Rainfall comes from the shared table only, so a malformed value is reported for the selected lap alone and
+    // does not affect the join.
+    if (shared.at(*key).rainfall_malformed)
+    {
+        lap.diagnostics.push_back({DiagnosticCode::MalformedValue, *key, lap.session_table, "wR"});
     }
     return lap;
 }

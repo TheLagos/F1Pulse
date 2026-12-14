@@ -81,6 +81,19 @@ auto trace_json(std::string_view brake = "0", std::string_view speed = "310") ->
            std::string(brake) + "]}}";
 }
 
+auto malformed_fields(const std::vector<Diagnostic>& diagnostics) -> std::vector<std::string>
+{
+    std::vector<std::string> fields;
+    for (const auto& diagnostic : diagnostics)
+    {
+        if (diagnostic.code == DiagnosticCode::MalformedValue)
+        {
+            fields.push_back(diagnostic.field);
+        }
+    }
+    return fields;
+}
+
 class RaceFixture
 {
   public:
@@ -787,7 +800,7 @@ TEST_SUITE("series")
 
 TEST_SUITE("loader")
 {
-    TEST_CASE("positions and rainfall are read when present and unknown when absent or malformed")
+    TEST_CASE("positions and rainfall are read when present; a malformed cell is unknown and warned")
     {
         RaceFixture fixture;
         fixture.write("session_laptimes.json", R"({
@@ -803,8 +816,23 @@ TEST_SUITE("loader")
         REQUIRE(lap.has_value());
         CHECK(lap->consistent_join);
         CHECK(lap->timing.rainfall == std::optional{true});
-        CHECK_FALSE(session.recorded_timing("HAM", 4)->rainfall.has_value()); // not a boolean
-        CHECK_FALSE(session.recorded_timing("VER", 3)->rainfall.has_value()); // explicit null
+        CHECK(malformed_fields(lap->diagnostics).empty());
+
+        // "wet" is not a boolean: unknown, and the selected lap carries one warning for it.
+        CHECK_FALSE(session.recorded_timing("HAM", 4)->rainfall.has_value());
+        const auto wet = load_lap(session, "HAM", 4);
+        REQUIRE(wet.has_value());
+        CHECK(malformed_fields(wet->diagnostics) == std::vector<std::string>{"wR"});
+        const auto warning = std::ranges::find(wet->diagnostics, DiagnosticCode::MalformedValue, &Diagnostic::code);
+        REQUIRE(warning != wet->diagnostics.end());
+        CHECK(warning->lap == LapKey{"HAM", 4});
+        CHECK(warning->file == fs::path("session_laptimes.json"));
+
+        // An explicit null is absent, not malformed.
+        CHECK_FALSE(session.recorded_timing("VER", 3)->rainfall.has_value());
+        const auto ver = load_lap(session, "VER", 3);
+        REQUIRE(ver.has_value());
+        CHECK(malformed_fields(ver->diagnostics).empty());
 
         const auto trace = load_trace(session, "HAM", 3);
         REQUIRE(trace.has_value());
@@ -814,11 +842,14 @@ TEST_SUITE("loader")
         CHECK_FALSE(trace->samples[1].x.has_value());
         CHECK(trace->samples[1].y == std::optional{2082.0});
         CHECK_FALSE(trace->samples[2].x.has_value());
-        // Positions are auxiliary: an invalid cell adds no channel diagnostic.
-        CHECK(trace->diagnostics.empty());
+        // "bad" is malformed; the null cell is absent. One warning per field, whatever the cell count.
+        CHECK(malformed_fields(trace->diagnostics) == std::vector<std::string>{"x"});
+        CHECK(trace->diagnostics.size() == 1);
+        CHECK(trace->diagnostics.front().lap == LapKey{"HAM", 3});
+        CHECK(trace->diagnostics.front().file == fs::path("HAM/3_tel.json"));
     }
 
-    TEST_CASE("missing or mismatched position and rainfall columns leave the values unknown")
+    TEST_CASE("absent position and rainfall columns are silent; mismatched columns are unknown and warned")
     {
         RaceFixture fixture;
         fixture.write("session_laptimes.json", R"({
@@ -830,16 +861,26 @@ TEST_SUITE("loader")
             "throttle":[90,91],"brake":[0,0],"x":[1]}})");
         const auto session = fixture.session();
         CHECK_FALSE(session.recorded_timing("HAM", 3)->rainfall.has_value());
+        const auto mismatched_lap = load_lap(session, "HAM", 3);
+        REQUIRE(mismatched_lap.has_value());
+        CHECK(mismatched_lap->consistent_join);
+        CHECK(malformed_fields(mismatched_lap->diagnostics) == std::vector<std::string>{"wR"});
 
+        // x has the wrong length and y is absent: no positions, one warning for x only.
         const auto trace = load_trace(session, "HAM", 3);
         REQUIRE(trace.has_value());
         CHECK(std::ranges::none_of(trace->samples, [](const TelemetrySample& s) { return s.x || s.y; }));
+        CHECK(malformed_fields(trace->diagnostics) == std::vector<std::string>{"x"});
 
-        const RaceFixture without_column; // the default shared table has no wR column
+        const RaceFixture without_column; // the default shared table has no wR column and the trace no x or y
         const auto lap = load_lap(without_column.session(), "HAM", 3);
         REQUIRE(lap.has_value());
         CHECK(lap->consistent_join);
         CHECK_FALSE(lap->timing.rainfall.has_value());
+        CHECK(lap->diagnostics.empty());
+        const auto plain_trace = load_trace(without_column.session(), "HAM", 3);
+        REQUIRE(plain_trace.has_value());
+        CHECK(plain_trace->diagnostics.empty());
     }
 
     TEST_CASE("an unreadable driver timing file fails only that driver's laps")

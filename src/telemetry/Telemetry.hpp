@@ -55,7 +55,9 @@ struct RecordedTiming
     FlagState deleted{};
     FlagState pit_in{};
     FlagState pit_out{};
-    std::optional<bool> rainfall; // shared table `wR`; nullopt when the column or the cell is absent or not a boolean
+    // Shared table `wR`; nullopt when the column or the cell is absent or not a boolean. A present but malformed value
+    // adds a MalformedValue diagnostic to the lap.
+    std::optional<bool> rainfall;
 };
 
 enum class ErrorCode
@@ -109,6 +111,9 @@ enum class DiagnosticCode
     MissingSector,
     TraceDurationMismatch,
     FirstLapAnomaly,
+    // An auxiliary column (`x`, `y`, `wR`) is present but a cell, or the column itself, is not a usable value.
+    // An absent column or an explicitly missing cell (null, "None") stays silent.
+    MalformedValue,
 };
 
 /// Returns the enumerator name, e.g. "MissingFile". Never empty.
@@ -144,8 +149,8 @@ struct TelemetrySample
     std::optional<double> speed_kmh;
     std::optional<double> throttle_percent;
     std::optional<bool> brake_active;
-    // Track position in the source's planar coordinates (`x`, `y`). Auxiliary: an absent or invalid cell is nullopt
-    // and adds no diagnostic.
+    // Track position in the source's planar coordinates (`x`, `y`). Auxiliary: an absent or invalid cell is nullopt.
+    // An absent column or a null cell adds no diagnostic; any other invalid cell or column adds one MalformedValue.
     std::optional<double> x;
     std::optional<double> y;
 };
@@ -166,6 +171,7 @@ struct TimingRow
     RecordedTiming timing;
     std::optional<double> pit_in_marker;
     std::optional<double> pit_out_marker;
+    bool rainfall_malformed{}; // the shared table's `wR` cell or column is present but not usable
 };
 } // namespace detail
 
