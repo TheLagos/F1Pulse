@@ -1,5 +1,6 @@
 #pragma once
 
+#include "gui/ComparisonContext.hpp"
 #include "telemetry/Telemetry.hpp"
 
 #include <QMetaType>
@@ -29,7 +30,7 @@ struct ChartSeries
 struct LapView
 {
     telemetry::LapComparison comparison;
-    std::string context; // build_comparison_context() output for the chat
+    std::shared_ptr<const assistant::ContextDoc> context; // the chat's grounding document
     ChartSeries speed;
     ChartSeries throttle;
     ChartSeries brake;
@@ -111,14 +112,18 @@ class TelemetryController final : public QObject
     void raceChanged();
     void selectionChanged();
     void viewChanged();
-    /// New grounding context for the chat; empty when there is no valid comparison.
-    void comparisonChanged(const QString& context, const QString& label);
+    /// The selection the chat is about: emitted without a document as soon as a selection is made (its lap is
+    /// loading, or it is invalid), and again with the document once the lap is loaded.
+    void comparisonChanged(const f1_pulse::gui::ComparisonContext& context);
 
   private:
     void setState(State state, QString error_text = {});
     void onRaceLoaded(const std::expected<std::shared_ptr<const telemetry::Session>, std::string>& result);
     void onLapLoaded(std::uint64_t selection_id, const std::expected<LapView, std::string>& result);
     void clearView();
+    /// Names the current selection {A, B, lap}: a different key starts a new chat.
+    auto comparisonKey() const -> QString;
+    auto comparisonLabel() const -> QString;
 
     std::filesystem::path m_race_root;
     State m_state{State::LoadingRace};

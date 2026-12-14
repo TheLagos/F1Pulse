@@ -189,7 +189,7 @@ int main(int argc, char* argv[])
 
     gui::TelemetryController telemetry(arguments->race);
     QObject::connect(&app, &QCoreApplication::aboutToQuit, &telemetry, [&telemetry] { telemetry.shutdown(); });
-    QObject::connect(&telemetry, &gui::TelemetryController::comparisonChanged, &chat, &gui::ChatBridge::setContext);
+    QObject::connect(&telemetry, &gui::TelemetryController::comparisonChanged, &chat, &gui::ChatBridge::setComparison);
 
     // Startup diagnostics (stderr with QT_FORCE_STDERR_LOGGING=1, otherwise the debugger output).
     QObject::connect(&telemetry, &gui::TelemetryController::stateChanged, &telemetry,

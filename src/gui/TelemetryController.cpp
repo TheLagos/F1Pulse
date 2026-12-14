@@ -146,8 +146,8 @@ auto build_lap_view(const SessionPtr& session, const std::string& code_a, const 
         }
         LapView view;
         view.comparison = telemetry::compare_laps(a->metrics, b->metrics);
-        view.context = assistant::build_comparison_context(view.comparison, driver_label(*session, code_a),
-                                                           driver_label(*session, code_b));
+        view.context = std::make_shared<const assistant::ContextDoc>(assistant::build_context_doc(
+            view.comparison, driver_label(*session, code_a), driver_label(*session, code_b)));
         view.speed = chart_series(*a, *b, telemetry::Channel::Speed);
         view.throttle = chart_series(*a, *b, telemetry::Channel::Throttle);
         view.brake = chart_series(*a, *b, telemetry::Channel::Brake);
@@ -432,7 +432,8 @@ void TelemetryController::select(const QString& driver_a, const QString& driver_
     emit selectionChanged();
 
     clearView();
-    emit comparisonChanged({}, {}); // the chat must not answer about the previous selection meanwhile
+    // The chat must not answer about the previous selection meanwhile.
+    emit comparisonChanged({nullptr, comparisonKey(), comparisonLabel(), assistant::ContextMode::Comparison});
 
     const auto laps_b = m_session->lap_numbers(code_b);
     if (std::ranges::find(laps_b, lap) == laps_b.end())
@@ -554,8 +555,17 @@ void TelemetryController::onLapLoaded(std::uint64_t selection_id, const LapOutco
 
     setState(State::Ready);
     emit viewChanged();
-    emit comparisonChanged(to_qstring(m_view->context),
-                           QStringLiteral("%1 vs %2 · Lap %3").arg(m_driver_a, m_driver_b).arg(m_lap));
+    emit comparisonChanged({m_view->context, comparisonKey(), comparisonLabel(), assistant::ContextMode::Comparison});
+}
+
+auto TelemetryController::comparisonKey() const -> QString
+{
+    return QStringLiteral("%1|%2|%3").arg(m_driver_a, m_driver_b).arg(m_lap);
+}
+
+auto TelemetryController::comparisonLabel() const -> QString
+{
+    return QStringLiteral("%1 vs %2 · Lap %3").arg(m_driver_a, m_driver_b).arg(m_lap);
 }
 
 void TelemetryController::clearView()

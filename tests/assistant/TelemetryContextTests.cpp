@@ -1,5 +1,7 @@
 #include "assistant/TelemetryContext.hpp"
 
+#include "assistant/Conversation.hpp"
+
 #include "doctest.h"
 
 #include <algorithm>
@@ -126,6 +128,49 @@ auto read_golden() -> std::string
     // .gitattributes keeps golden files LF on every checkout, so the bytes compare as they are.
     CHECK(text.find('\r') == std::string::npos);
     return text;
+}
+
+/// The largest comparison the context builder can meet: every field at its widest, 1000 diagnostics per lap.
+auto worst_case_comparison() -> LapComparison
+{
+    const auto huge = std::string(200, 'W');
+    auto worst = [&](std::string code)
+    {
+        LapMetrics value;
+        value.source = {race_root(), huge, std::numeric_limits<int>::max()};
+        value.key = {code, std::numeric_limits<int>::min()};
+        value.timing = {-999999.9,          {-999999.9, -999999.9, -999999.9},
+                        FlagState::Unknown, FlagState::Unknown,
+                        FlagState::Unknown, std::nullopt};
+        value.peak_speed_kmh = -999999.9;
+        value.weighted_throttle_percent = -999999.9;
+        value.brake_active_fraction = -999999.9;
+        value.coverage = {std::numeric_limits<std::size_t>::max(),
+                          std::numeric_limits<std::size_t>::max(),
+                          -999999.9,
+                          -999999.9,
+                          -999999.9,
+                          -999999.9};
+        value.trace_minus_lap_seconds = -999999.9;
+        value.session_table = huge;
+        value.driver_table = fs::path(huge) / huge;
+        value.trace_file = fs::path(huge) / huge;
+        value.diagnostics = diagnostics(1000, value.key, DiagnosticCode::TraceDurationMismatch, huge, huge);
+        return value;
+    };
+    auto compared = compare_laps(worst(huge), worst(huge + "V"));
+    compared.recorded_lap_delta_seconds = -999999.9;
+    compared.recorded_sector_delta_seconds = {-999999.9, -999999.9, -999999.9};
+    compared.peak_speed_delta_kmh = -999999.9;
+    compared.weighted_throttle_delta_points = -999999.9;
+    compared.brake_active_fraction_delta = -999999.9;
+    return compared;
+}
+
+auto worst_case_label() -> DriverLabel
+{
+    const auto huge = std::string(200, 'W');
+    return {huge, huge};
 }
 } // namespace
 
@@ -407,38 +452,8 @@ TEST_SUITE("context")
 
     TEST_CASE("the worst-case context stays within max_bytes and keeps the closing block")
     {
-        const auto huge = std::string(200, 'W');
-        auto worst = [&](std::string code)
-        {
-            LapMetrics value;
-            value.source = {race_root(), huge, std::numeric_limits<int>::max()};
-            value.key = {code, std::numeric_limits<int>::min()};
-            value.timing = {-999999.9,          {-999999.9, -999999.9, -999999.9},
-                            FlagState::Unknown, FlagState::Unknown,
-                            FlagState::Unknown, std::nullopt};
-            value.peak_speed_kmh = -999999.9;
-            value.weighted_throttle_percent = -999999.9;
-            value.brake_active_fraction = -999999.9;
-            value.coverage = {std::numeric_limits<std::size_t>::max(),
-                              std::numeric_limits<std::size_t>::max(),
-                              -999999.9,
-                              -999999.9,
-                              -999999.9,
-                              -999999.9};
-            value.trace_minus_lap_seconds = -999999.9;
-            value.session_table = huge;
-            value.driver_table = fs::path(huge) / huge;
-            value.trace_file = fs::path(huge) / huge;
-            value.diagnostics = diagnostics(1000, value.key, DiagnosticCode::TraceDurationMismatch, huge, huge);
-            return value;
-        };
-        auto compared = compare_laps(worst(huge), worst(huge + "V"));
-        compared.recorded_lap_delta_seconds = -999999.9;
-        compared.recorded_sector_delta_seconds = {-999999.9, -999999.9, -999999.9};
-        compared.peak_speed_delta_kmh = -999999.9;
-        compared.weighted_throttle_delta_points = -999999.9;
-        compared.brake_active_fraction_delta = -999999.9;
-        const DriverLabel label{huge, huge};
+        auto compared = worst_case_comparison();
+        const auto label = worst_case_label();
         const ContextLimits limits;
 
         const auto context = build_comparison_context(compared, label, label, limits);
@@ -454,6 +469,50 @@ TEST_SUITE("context")
         CAPTURE(doc.text.size());
         CHECK(doc.text.size() <= limits.max_bytes);
         CHECK(build_context_doc(compared.a, label, limits).text.size() <= limits.max_bytes);
+    }
+
+    // TASK-008 item c: the smallest context the GUI offers holds the worst case without any history. The limits
+    // mirror the GUI's: 4096 tokens (the only explicit context option), a 1,024-byte question
+    // (ChatBridge::max_question_bytes) and a 1,024-token answer (AppSettings::max_answer_tokens); gui.settings and
+    // gui.bridge pin those values.
+    TEST_CASE("the worst-case GUI prompt fits the smallest offered context")
+    {
+        constexpr std::size_t smallest_context = 4096;
+        constexpr std::size_t max_question_bytes = 1024;
+        constexpr std::size_t max_answer_tokens = 1024;
+
+        auto compared = worst_case_comparison();
+        compared.a.timing.rainfall = true; // adds Conditions and the longer NOT IN DATA line
+        const auto label = worst_case_label();
+        const auto pair = build_context_doc(compared, label, label);
+        const auto solo = build_context_doc(compared.a, label);
+
+        std::string longest_system;
+        for (const auto mode : {ContextMode::Comparison, ContextMode::Solo})
+        {
+            for (const auto language : {AnswerLanguage::Auto, AnswerLanguage::Ukrainian, AnswerLanguage::English})
+            {
+                for (const auto detail : {Detail::Brief, Detail::Balanced, Detail::Detailed})
+                {
+                    const auto system = system_instructions(mode, {language, detail});
+                    longest_system = system.size() > longest_system.size() ? system : longest_system;
+                }
+            }
+        }
+        const std::string question(max_question_bytes, 'q');
+
+        for (const auto* doc : {&pair, &solo})
+        {
+            Conversation conversation;
+            conversation.set_system(longest_system);
+            conversation.set_context(doc->text);
+            const auto built = conversation.build_prompt(question, smallest_context, max_answer_tokens, 0);
+            CAPTURE(doc->text.size());
+            CAPTURE(longest_system.size());
+            REQUIRE(built.has_value());
+            CAPTURE(built->estimated_tokens);
+            CHECK(built->estimated_tokens + max_answer_tokens <= smallest_context);
+        }
     }
 
     TEST_CASE("long multi-byte names are cut at a code-point boundary")

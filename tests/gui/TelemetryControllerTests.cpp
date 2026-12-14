@@ -13,6 +13,7 @@
 namespace
 {
 using f1_pulse::gui::ChartSeries;
+using f1_pulse::gui::ComparisonContext;
 using f1_pulse::gui::TelemetryController;
 using State = TelemetryController::State;
 
@@ -135,12 +136,19 @@ void TelemetryControllerTests::loadsRaceAndShowsDefaultComparison()
     QCOMPARE(speed.a->distance_m.size(), std::size_t{3});
     QCOMPARE(controller.lapDistance(), 40.0);
 
-    // The chat was cleared on selection, then received the new context.
-    QVERIFY(!comparisons.isEmpty());
-    const auto last = comparisons.last();
-    QVERIFY(last.at(0).toString().contains(QStringLiteral("driver: HAM")));
-    QVERIFY(last.at(0).toString().contains(QStringLiteral("driver: VER")));
-    QCOMPARE(last.at(1).toString(), QStringLiteral("HAM vs VER · Lap 3"));
+    // The selection was announced without a context while the lap loaded, then with the context document.
+    QCOMPARE(comparisons.count(), 2);
+    const auto loading = comparisons.at(0).at(0).value<ComparisonContext>();
+    QVERIFY(!loading.doc);
+    QCOMPARE(loading.key, QStringLiteral("HAM|VER|3"));
+    const auto last = comparisons.last().at(0).value<ComparisonContext>();
+    QVERIFY(last.doc);
+    QCOMPARE(last.key, QStringLiteral("HAM|VER|3"));
+    QVERIFY(last.mode == f1_pulse::assistant::ContextMode::Comparison);
+    QVERIFY(last.doc->text.find("driver: HAM") != std::string::npos);
+    QVERIFY(last.doc->text.find("driver: VER") != std::string::npos);
+    QVERIFY(!last.doc->sections.empty());
+    QCOMPARE(last.label, QStringLiteral("HAM vs VER · Lap 3"));
 }
 
 void TelemetryControllerTests::staleSelectionResultIsDropped()
@@ -151,11 +159,11 @@ void TelemetryControllerTests::staleSelectionResultIsDropped()
 
     QStringList labels;
     QObject::connect(&controller, &TelemetryController::comparisonChanged, this,
-                     [&](const QString& context, const QString& label)
+                     [&](const ComparisonContext& context)
                      {
-                         if (!context.isEmpty())
+                         if (context.doc)
                          {
-                             labels << label;
+                             labels << context.label;
                          }
                      });
     // No event processing between the two calls: lap 4's result can only arrive after lap 3 was selected.
@@ -186,7 +194,8 @@ void TelemetryControllerTests::lapErrorSetsErrorState()
     QVERIFY(!controller.speedSeries().isValid());
     QCOMPARE(controller.lapDistance(), 0.0);
     QCOMPARE(comparisons.count(), 1);
-    QVERIFY(comparisons.at(0).at(0).toString().isEmpty()); // the chat has no context for a failed lap
+    // The chat has no context for a failed lap.
+    QVERIFY(!comparisons.at(0).at(0).value<ComparisonContext>().doc);
 }
 
 void TelemetryControllerTests::lapMissingForDriverBIsAnInvalidSelection()
