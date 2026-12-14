@@ -1,0 +1,61 @@
+#pragma once
+
+#include "ai/IAIEngine.hpp"
+#include "configurator/ConfigTypes.hpp"
+
+#include <cstdint>
+#include <expected>
+#include <filesystem>
+#include <functional>
+#include <optional>
+#include <string>
+
+namespace f1_pulse::gui
+{
+/// What the user asks a model load to use. Zero means automatic (the configurator's recommendation).
+struct ModelRequest
+{
+    std::filesystem::path model;
+    std::uint32_t context_tokens{};
+    std::uint32_t cpu_threads{};
+};
+
+enum class LoadErrorKind
+{
+    UnsupportedModel, // not a Llama GGUF (E6, E14)
+    NotEnoughMemory,  // the host RAM check refused the model (E7)
+    LoadFailed,       // any other failure: missing or invalid file, invalid settings, engine initialization
+};
+
+struct LoadError
+{
+    LoadErrorKind kind{LoadErrorKind::LoadFailed};
+    std::string detail;
+    std::optional<std::uint64_t> required{};  // bytes, for NotEnoughMemory
+    std::optional<std::uint64_t> available{}; // bytes, for NotEnoughMemory
+};
+
+/// How the loader reads the host, matching cli::run_setup's inputs.
+struct HostProbe
+{
+    std::function<config::HardwareInfo()> read_hardware;
+    std::function<config::BackendInfo()> read_backends;
+    std::function<std::optional<std::uint64_t>()> read_effective_ram;
+};
+
+/// Reads the real host through the configurator.
+auto system_host_probe() -> HostProbe;
+
+/// The GUI's model setup (TASK-008 deviation 4): the minimum RAM check, inspect_model, the architecture check,
+/// assess_host_ram, recommend, the request's overrides, then validate with freshly read RAM. Without overrides the
+/// result equals what cli::run_setup validates for the same inputs. Never touches an engine.
+auto configure_model(const ModelRequest& request, const HostProbe& host)
+    -> std::expected<config::ConfigurationResult, LoadError>;
+
+/// configure_model, then initializes `engine` once with the validated configuration.
+auto load_model(ai::IAIEngine& engine, const ModelRequest& request, const HostProbe& host)
+    -> std::expected<config::ConfigurationResult, LoadError>;
+
+/// One line for the log: the context, threads and mode a load uses.
+auto describe_configuration(const config::ConfigurationResult& result) -> std::string;
+} // namespace f1_pulse::gui

@@ -2,6 +2,7 @@
 
 #include "assistant/PromptFormat.hpp"
 #include "assistant/TelemetryContext.hpp"
+#include "gui/AppSettings.hpp"
 
 #include <QByteArray>
 #include <QDebug>
@@ -34,39 +35,83 @@ auto sampling_params() -> ai::SamplingParams
     return params;
 }
 
+auto load_failed(std::string detail) -> LoadResult
+{
+    return std::unexpected(LoadError{LoadErrorKind::LoadFailed, std::move(detail)});
+}
+
 /// Runs on the loader thread: an exception must not escape a std::thread.
-auto run_loader(const EngineLoader& loader) -> LoadResult
+auto run_loader(const EngineLoader& loader, const ModelRequest& request) -> LoadResult
 {
     try
     {
         if (!loader)
         {
-            return std::unexpected(std::string{"No model loader was configured."});
+            return load_failed("No model loader was configured.");
         }
-        return loader();
+        return loader(request);
     }
     catch (const std::exception& error)
     {
-        return std::unexpected(std::string{"Model loading failed: "} + error.what());
+        return load_failed(std::string{"Model loading failed: "} + error.what());
     }
     catch (...)
     {
-        return std::unexpected(std::string{"Model loading failed."});
+        return load_failed("Model loading failed.");
     }
+}
+
+auto to_path(const QString& text) -> std::filesystem::path
+{
+#ifdef _WIN32
+    return {text.toStdWString()};
+#else
+    return {text.toStdString()};
+#endif
+}
+
+auto to_request(const ModelSettings& settings) -> ModelRequest
+{
+    return {to_path(settings.path), static_cast<std::uint32_t>(settings.context_tokens),
+            static_cast<std::uint32_t>(settings.cpu_threads)};
+}
+
+auto file_stem(const std::filesystem::path& path) -> QString
+{
+    const auto stem = path.stem().u8string();
+    return QString::fromUtf8(reinterpret_cast<const char*>(stem.data()), static_cast<qsizetype>(stem.size()));
+}
+
+/// Sizes for the memory card, in the CLI's unit: "4.25 GiB". Null when unknown.
+auto ram_text(std::optional<std::uint64_t> bytes) -> QVariant
+{
+    if (!bytes)
+    {
+        return {};
+    }
+    constexpr double gib = static_cast<double>(std::uint64_t{1} << 30);
+    return QString::number(static_cast<double>(*bytes) / gib, 'f', 2) + QStringLiteral(" GiB");
+}
+
+auto error_kind(LoadErrorKind kind) -> ChatBridge::ErrorKind
+{
+    switch (kind)
+    {
+    case LoadErrorKind::UnsupportedModel:
+        return ChatBridge::ErrorKind::UnsupportedModel;
+    case LoadErrorKind::NotEnoughMemory:
+        return ChatBridge::ErrorKind::NotEnoughMemory;
+    case LoadErrorKind::LoadFailed:
+        break;
+    }
+    return ChatBridge::ErrorKind::LoadFailed;
 }
 } // namespace
 
-ChatBridge::ChatBridge(EngineLoader loader, QString model_name, QObject* parent)
-    : QObject(parent), m_state(State::Loading), m_model_name(std::move(model_name))
+ChatBridge::ChatBridge(EngineLoader loader, AppSettings& settings, QObject* parent)
+    : QObject(parent), m_state(State::Loading), m_engine_loader(std::move(loader)), m_settings(&settings)
 {
-    // T1/T6: the thread posts one value-capturing functor; `this` is only the queued receiver. shutdown() joins
-    // the thread before QObject teardown, and ~QObject discards the functor if it was never delivered.
-    m_loader = std::thread(
-        [this, loader = std::move(loader)]
-        {
-            auto result = std::make_shared<LoadResult>(run_loader(loader));
-            QMetaObject::invokeMethod(this, [this, result] { onLoaded(std::move(*result)); }, Qt::QueuedConnection);
-        });
+    startLoad(to_request(settings.markModelApplied()));
 }
 
 ChatBridge::ChatBridge(std::unique_ptr<ai::IAIEngine> engine, QString model_name, QObject* parent)
@@ -108,6 +153,36 @@ auto ChatBridge::hasContext() const -> bool
 auto ChatBridge::contextLabel() const -> QString
 {
     return m_context_label;
+}
+
+auto ChatBridge::errorKind() const -> ErrorKind
+{
+    return m_error_kind;
+}
+
+auto ChatBridge::errorDetail() const -> QString
+{
+    return m_error_detail;
+}
+
+auto ChatBridge::requiredRam() const -> QVariant
+{
+    return m_required_ram;
+}
+
+auto ChatBridge::availableRam() const -> QVariant
+{
+    return m_available_ram;
+}
+
+auto ChatBridge::closingWaitsForLoad() const -> bool
+{
+    return m_closing_waits_for_load;
+}
+
+auto ChatBridge::contextTokens() const -> std::uint32_t
+{
+    return m_context_tokens;
 }
 
 void ChatBridge::setContext(const QString& context, const QString& label)
@@ -182,6 +257,42 @@ void ChatBridge::stop()
     }
 }
 
+bool ChatBridge::reloadModel()
+{
+    if (m_shut_down || !m_engine_loader || !m_settings || (m_state != State::Ready && m_state != State::Failed))
+    {
+        return false;
+    }
+    m_current_request_id = 0;
+    if (m_service)
+    {
+        m_service->shutdown(); // joins the idle worker
+        m_service.reset();     // releases the engine here, on the GUI thread, before the next model loads
+    }
+    m_context_tokens = 0;
+    if (m_loader.joinable())
+    {
+        m_loader.join(); // the previous loader has already reported, so this returns at once
+    }
+    setError(ErrorKind::None);
+    startLoad(to_request(m_settings->markModelApplied()));
+    return true;
+}
+
+void ChatBridge::requestClose()
+{
+    if (!m_shut_down && m_state == State::Loading)
+    {
+        // llama.cpp cannot be interrupted: finish closing when the load reports, in onLoaded().
+        m_closing_waits_for_load = true;
+        emit closingWaitsForLoadChanged();
+        setState(State::Closing);
+        return;
+    }
+    shutdown();
+    emit closeReady();
+}
+
 void ChatBridge::shutdown()
 {
     if (m_shut_down)
@@ -218,20 +329,67 @@ void ChatBridge::setState(State state, QString status_text)
     emit stateChanged();
 }
 
-void ChatBridge::onLoaded(LoadResult result)
+void ChatBridge::setError(ErrorKind kind, QString detail, QVariant required, QVariant available)
 {
-    if (m_shut_down)
+    if (m_error_kind == kind && m_error_detail == detail && m_required_ram == required && m_available_ram == available)
     {
-        return; // the engine is released here, on the GUI thread
+        return;
+    }
+    m_error_kind = kind;
+    m_error_detail = std::move(detail);
+    m_required_ram = std::move(required);
+    m_available_ram = std::move(available);
+    emit errorChanged();
+}
+
+void ChatBridge::startLoad(const ModelRequest& request)
+{
+    if (const auto name = file_stem(request.model); name != m_model_name)
+    {
+        m_model_name = name;
+        emit modelNameChanged();
+    }
+    const auto load_id = ++m_load_id;
+    setState(State::Loading);
+    // T1/T6: the thread posts one value-capturing functor; `this` is only the queued receiver. shutdown() joins
+    // the thread before QObject teardown, and ~QObject discards the functor if it was never delivered.
+    m_loader = std::thread(
+        [this, loader = m_engine_loader, request, load_id]
+        {
+            auto result = std::make_shared<LoadResult>(run_loader(loader, request));
+            QMetaObject::invokeMethod(
+                this, [this, load_id, result] { onLoaded(load_id, std::move(*result)); }, Qt::QueuedConnection);
+        });
+}
+
+void ChatBridge::onLoaded(std::uint64_t load_id, LoadResult result)
+{
+    if (m_shut_down || load_id != m_load_id)
+    {
+        return; // a late or superseded result: its engine is released here, on the GUI thread
+    }
+    if (m_closing_waits_for_load)
+    {
+        {
+            const auto discarded = std::move(result); // release the engine before reporting the close
+        }
+        shutdown();
+        emit closeReady();
+        return;
     }
     if (!result)
     {
-        setState(State::Failed, to_qstring(result.error()));
+        const auto& error = result.error();
+        const auto detail = to_qstring(error.detail);
+        setError(error_kind(error.kind), detail, ram_text(error.required), ram_text(error.available));
+        setState(State::Failed, detail);
         return;
     }
     if (!result->engine)
     {
-        setState(State::Failed, QStringLiteral("The model loader returned no engine."));
+        const auto detail = QStringLiteral("The model loader returned no engine.");
+        setError(ErrorKind::LoadFailed, detail);
+        setState(State::Failed, detail);
         return;
     }
     if (!result->log.empty())
@@ -239,6 +397,7 @@ void ChatBridge::onLoaded(LoadResult result)
         qInfo().noquote() << to_qstring(result->log);
     }
     m_service = std::make_unique<services::InferenceService>(std::move(result->engine));
+    m_context_tokens = result->context_tokens;
     setState(State::Ready);
 }
 

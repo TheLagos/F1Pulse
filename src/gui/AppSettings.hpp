@@ -51,10 +51,12 @@ class AppSettings final : public QObject
     /// 0 (automatic) or one of contextTokenOptions().
     Q_PROPERTY(int contextTokens READ contextTokens WRITE setContextTokens NOTIFY contextTokensChanged)
     Q_PROPERTY(QList<int> contextTokenOptions READ contextTokenOptions CONSTANT)
-    /// 0 (automatic) or 1..detectedCores.
+    /// 0 (automatic) or 1..maxCpuThreads.
     Q_PROPERTY(int cpuThreads READ cpuThreads WRITE setCpuThreads NOTIFY cpuThreadsChanged)
     /// Logical cores the host reports; 0 when unknown.
     Q_PROPERTY(int detectedCores READ detectedCores CONSTANT)
+    /// The largest explicit thread count: the detected cores, at most the configurator's limit; 0 when unknown.
+    Q_PROPERTY(int maxCpuThreads READ maxCpuThreads CONSTANT)
     /// True while the model settings differ from the ones the last load used.
     Q_PROPERTY(bool pendingModelChange READ pendingModelChange NOTIFY pendingModelChangeChanged)
 
@@ -98,6 +100,7 @@ class AppSettings final : public QObject
     static auto contextTokenOptions() -> QList<int>;
     auto cpuThreads() const -> int;
     auto detectedCores() const -> int;
+    auto maxCpuThreads() const -> int;
     auto pendingModelChange() const -> bool;
 
     void setAnswerLanguage(AnswerLanguage language);

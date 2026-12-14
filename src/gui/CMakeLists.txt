@@ -5,12 +5,12 @@ qt_standard_project_setup(REQUIRES 6.8)
 set(F1_QT_BIN_DIR "$<TARGET_FILE_DIR:Qt6::Core>")
 
 # QObject controllers shared by the application and tests/gui. QtCore and QtConcurrent only, no QML module.
-qt_add_library(f1_gui_core STATIC AppSettings.cpp ChatBridge.cpp TelemetryController.cpp)
+qt_add_library(f1_gui_core STATIC AppSettings.cpp ChatBridge.cpp ModelPreflight.cpp TelemetryController.cpp)
 target_include_directories(f1_gui_core PUBLIC "${PROJECT_SOURCE_DIR}/src")
 target_compile_features(f1_gui_core PUBLIC cxx_std_23)
 target_link_libraries(f1_gui_core
     PUBLIC Qt6::Core Qt6::Concurrent f1::ai f1::assistant f1::services f1::telemetry
-    PRIVATE f1_warnings)
+    PRIVATE f1::cli_setup f1::config f1_warnings)
 
 qt_add_executable(f1_pulse_gui main.cpp)
 if(WIN32)
@@ -43,7 +43,7 @@ qt_add_qml_module(f1_pulse_gui
 
 target_compile_features(f1_pulse_gui PRIVATE cxx_std_23)
 target_link_libraries(f1_pulse_gui PRIVATE
-    Qt6::Quick Qt6::QuickControls2 f1_gui_core f1::ai f1::cli_setup f1::config f1_warnings)
+    Qt6::Quick Qt6::QuickControls2 f1_gui_core f1::ai f1::config f1_warnings)
 target_compile_definitions(f1_pulse_gui PRIVATE
     F1_DEFAULT_MODEL_DIR="${PROJECT_SOURCE_DIR}/model"
     F1_DEFAULT_RACE_DIR="${PROJECT_SOURCE_DIR}/data/raw/tracinginsights/2024/British Grand Prix/Race")

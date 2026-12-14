@@ -19,6 +19,7 @@ namespace gui = f1_pulse::gui;
 using gui::AppSettings;
 
 constexpr int detected_cores = 12;
+constexpr int max_threads = 8; // config::validate accepts at most 8 threads
 
 class AppSettingsTests final : public QObject
 {
@@ -79,6 +80,7 @@ class AppSettingsTests final : public QObject
         QCOMPARE(settings.contextTokens(), 0);
         QCOMPARE(settings.cpuThreads(), 0);
         QCOMPARE(settings.detectedCores(), detected_cores);
+        QCOMPARE(settings.maxCpuThreads(), max_threads);
         QVERIFY(!settings.pendingModelChange());
         QCOMPARE(AppSettings::contextTokenOptions(), (QList<int>{0, 4096}));
     }
@@ -95,7 +97,7 @@ class AppSettingsTests final : public QObject
             backing->setValue(QStringLiteral("answer/historyTurns"), 0);
             backing->setValue(QStringLiteral("model/path"), QStringLiteral("D:/models/other.gguf"));
             backing->setValue(QStringLiteral("model/contextTokens"), 4096);
-            backing->setValue(QStringLiteral("model/cpuThreads"), detected_cores);
+            backing->setValue(QStringLiteral("model/cpuThreads"), max_threads);
         }
         const auto backing = store();
         AppSettings settings(*backing, environment());
@@ -111,7 +113,7 @@ class AppSettingsTests final : public QObject
         QCOMPARE(settings.historyTurns(), 0);
         QCOMPARE(settings.modelPath(), QStringLiteral("D:/models/other.gguf"));
         QCOMPARE(settings.contextTokens(), 4096);
-        QCOMPARE(settings.cpuThreads(), detected_cores);
+        QCOMPARE(settings.cpuThreads(), max_threads);
         QVERIFY(!settings.pendingModelChange()); // the stored model settings are the ones loaded at startup
     }
 
@@ -129,7 +131,7 @@ class AppSettingsTests final : public QObject
             backing->setValue(QStringLiteral("answer/historyTurns"), -1);
             backing->setValue(QStringLiteral("model/path"), QString());
             backing->setValue(QStringLiteral("model/contextTokens"), 2048);
-            backing->setValue(QStringLiteral("model/cpuThreads"), detected_cores + 1);
+            backing->setValue(QStringLiteral("model/cpuThreads"), max_threads + 1); // within the cores, over the cap
         }
         const auto backing = store();
         AppSettings settings(*backing, environment());
@@ -189,6 +191,7 @@ class AppSettingsTests final : public QObject
             settings.setHistoryTurns(5);
             settings.setContextTokens(2048);
             settings.setCpuThreads(detected_cores + 1);
+            settings.setCpuThreads(max_threads + 1);
             settings.setCpuThreads(-1);
             settings.setModelPath(QString());
             QCOMPARE(changed.count(), 0);
@@ -230,6 +233,16 @@ class AppSettingsTests final : public QObject
         QCoreApplication::processEvents();
         QCOMPARE(reset.count(), 1);
         QCOMPARE(settings.cpuThreads(), 0);
+        QCOMPARE(settings.maxCpuThreads(), 0);
+
+        // Fewer cores than the cap: the cores bound the choice.
+        const auto small = store();
+        AppSettings two_cores(*small, {2, default_model()});
+        QCOMPARE(two_cores.maxCpuThreads(), 2);
+        two_cores.setCpuThreads(3);
+        QCOMPARE(two_cores.cpuThreads(), 0);
+        two_cores.setCpuThreads(2);
+        QCOMPARE(two_cores.cpuThreads(), 2);
         settings.setCpuThreads(1);
         QCOMPARE(settings.cpuThreads(), 0);
     }

@@ -1,10 +1,12 @@
 #pragma once
 
 #include "ai/IAIEngine.hpp"
+#include "gui/ModelPreflight.hpp"
 #include "services/InferenceService.hpp"
 
 #include <QObject>
 #include <QString>
+#include <QVariant>
 
 #include <cstddef>
 #include <cstdint>
@@ -16,16 +18,19 @@
 
 namespace f1_pulse::gui
 {
-/// Outcome of one model load: an initialized engine plus the setup log, or the setup error text.
+class AppSettings;
+
+/// Outcome of one model load: an initialized engine, the setup log and its context size in tokens, or the error.
 struct LoadedEngine
 {
     std::unique_ptr<ai::IAIEngine> engine;
     std::string log;
+    std::uint32_t context_tokens{};
 };
-using LoadResult = std::expected<LoadedEngine, std::string>;
+using LoadResult = std::expected<LoadedEngine, LoadError>;
 
-/// Loads and initializes an engine. Runs on the bridge's loader thread, never on the GUI thread.
-using EngineLoader = std::function<LoadResult()>;
+/// Loads and initializes an engine for `request`. Runs on the bridge's loader thread, never on the GUI thread.
+using EngineLoader = std::function<LoadResult(const ModelRequest&)>;
 
 /// Connects the QML chat panel to services::InferenceService (TASK-007 §3.1, T1-T6).
 ///
@@ -37,7 +42,16 @@ class ChatBridge final : public QObject
     Q_OBJECT
     Q_PROPERTY(State state READ state NOTIFY stateChanged)
     Q_PROPERTY(QString statusText READ statusText NOTIFY stateChanged)
-    Q_PROPERTY(QString modelName READ modelName CONSTANT)
+    /// The GGUF file stem of the model loaded or being loaded.
+    Q_PROPERTY(QString modelName READ modelName NOTIFY modelNameChanged)
+    /// Why the last load failed (None otherwise), with its detail text.
+    Q_PROPERTY(ErrorKind errorKind READ errorKind NOTIFY errorChanged)
+    Q_PROPERTY(QString errorDetail READ errorDetail NOTIFY errorChanged)
+    /// For NotEnoughMemory: formatted sizes such as "4.25 GiB"; otherwise null.
+    Q_PROPERTY(QVariant requiredRam READ requiredRam NOTIFY errorChanged)
+    Q_PROPERTY(QVariant availableRam READ availableRam NOTIFY errorChanged)
+    /// True after requestClose() during a load: the window waits for llama.cpp to finish loading (E16).
+    Q_PROPERTY(bool closingWaitsForLoad READ closingWaitsForLoad NOTIFY closingWaitsForLoadChanged)
     Q_PROPERTY(QString liveAnswer READ liveAnswer NOTIFY liveAnswerChanged)
     /// False while no comparison is selected (e.g. a lap is loading): the chat input stays disabled.
     Q_PROPERTY(bool hasContext READ hasContext NOTIFY contextChanged)
@@ -63,13 +77,23 @@ class ChatBridge final : public QObject
     };
     Q_ENUM(Outcome)
 
+    enum class ErrorKind
+    {
+        None,
+        UnsupportedModel,
+        NotEnoughMemory,
+        LoadFailed,
+    };
+    Q_ENUM(ErrorKind)
+
     static constexpr std::size_t max_question_bytes = 1024;
     static constexpr std::uint32_t answer_token_budget = 512;
 
-    /// Starts `loader` on a std::thread; the bridge is Loading until its result arrives.
-    ChatBridge(EngineLoader loader, QString model_name, QObject* parent = nullptr);
+    /// Starts `loader` on a std::thread with the current model settings, which become the applied ones; the bridge
+    /// is Loading until its result arrives. `settings` must outlive the bridge; reloadModel() reads it again.
+    ChatBridge(EngineLoader loader, AppSettings& settings, QObject* parent = nullptr);
 
-    /// Takes an engine that is already initialized (used by tests); the bridge starts Ready.
+    /// Takes an engine that is already initialized (used by tests); the bridge starts Ready and cannot reload.
     ChatBridge(std::unique_ptr<ai::IAIEngine> engine, QString model_name, QObject* parent = nullptr);
 
     /// Calls shutdown(): joins every thread that can post to this object before QObject teardown.
@@ -84,6 +108,13 @@ class ChatBridge final : public QObject
     auto liveAnswer() const -> QString;
     auto hasContext() const -> bool;
     auto contextLabel() const -> QString;
+    auto errorKind() const -> ErrorKind;
+    auto errorDetail() const -> QString;
+    auto requiredRam() const -> QVariant;
+    auto availableRam() const -> QVariant;
+    auto closingWaitsForLoad() const -> bool;
+    /// The loaded engine's context size in tokens; 0 while none is loaded.
+    auto contextTokens() const -> std::uint32_t;
 
     /// Replaces the grounding context (empty: none). Cancels any active request and resets the busy state.
     Q_INVOKABLE void setContext(const QString& context, const QString& label);
@@ -96,12 +127,25 @@ class ChatBridge final : public QObject
     /// Requests cancellation of the active request; its terminal event still arrives.
     Q_INVOKABLE void stop();
 
+    /// Loads the model the settings name now (Ready or Failed only, never while an answer is generated). Releases
+    /// the current engine on the GUI thread first, so two models never share RAM; the comparison context stays.
+    /// Returns false when refused.
+    Q_INVOKABLE bool reloadModel();
+
+    /// Closes without blocking the GUI thread: during a load, waits for its result (closingWaitsForLoad), then
+    /// shuts down; otherwise shuts down at once. Emits closeReady() when nothing is running any more.
+    Q_INVOKABLE void requestClose();
+
     /// Idempotent: closes admission, cancels, joins the loader thread, joins the inference worker, then releases
     /// the engine. Blocks while llama.cpp is still loading the model (T6).
     void shutdown();
 
   signals:
     void stateChanged();
+    void modelNameChanged();
+    void errorChanged();
+    void closingWaitsForLoadChanged();
+    void closeReady();
     void contextChanged();
     void liveAnswerChanged();
     void chunkReceived(const QString& text);
@@ -109,7 +153,9 @@ class ChatBridge final : public QObject
 
   private:
     void setState(State state, QString status_text = {});
-    void onLoaded(LoadResult result);
+    void setError(ErrorKind kind, QString detail = {}, QVariant required = {}, QVariant available = {});
+    void startLoad(const ModelRequest& request);
+    void onLoaded(std::uint64_t load_id, LoadResult result);
     void onEvent(std::uint64_t request_id, const ai::GenerationEvent& event);
 
     State m_state;
@@ -118,10 +164,19 @@ class ChatBridge final : public QObject
     QString m_live_answer;
     std::string m_context;
     QString m_context_label;
+    ErrorKind m_error_kind{ErrorKind::None};
+    QString m_error_detail;
+    QVariant m_required_ram;
+    QVariant m_available_ram;
     std::unique_ptr<services::InferenceService> m_service;
+    std::uint32_t m_context_tokens{0};
     std::uint64_t m_next_request_id{1};
     std::uint64_t m_current_request_id{0};
     bool m_shut_down{false};
+    bool m_closing_waits_for_load{false};
+    EngineLoader m_engine_loader;
+    AppSettings* m_settings{nullptr};
+    std::uint64_t m_load_id{0}; // results of any other load are dropped
     std::thread m_loader;
 };
 } // namespace f1_pulse::gui

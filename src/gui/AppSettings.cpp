@@ -1,12 +1,14 @@
 #include "gui/AppSettings.hpp"
 
 #include "assistant/PromptFormat.hpp"
+#include "configurator/ConfigTypes.hpp"
 
 #include <QFile>
 #include <QFileInfo>
 #include <QSettings>
 #include <QVariant>
 
+#include <algorithm>
 #include <array>
 #include <cmath>
 #include <cstdint>
@@ -66,9 +68,14 @@ auto valid_context_tokens(int tokens) -> bool
     return tokens == automatic || tokens == max_context_option;
 }
 
+auto max_cpu_threads(int detected_cores) -> int
+{
+    return std::clamp(detected_cores, 0, static_cast<int>(config::MaxThreads));
+}
+
 auto valid_cpu_threads(int threads, int detected_cores) -> bool
 {
-    return threads == automatic || (threads >= 1 && threads <= detected_cores);
+    return threads == automatic || (threads >= 1 && threads <= max_cpu_threads(detected_cores));
 }
 
 template <typename Enum, std::size_t N> auto valid_enum(Enum value, const std::array<const char*, N>&) -> bool
@@ -283,6 +290,11 @@ auto AppSettings::cpuThreads() const -> int
 auto AppSettings::detectedCores() const -> int
 {
     return m_environment.detected_cores;
+}
+
+auto AppSettings::maxCpuThreads() const -> int
+{
+    return max_cpu_threads(m_environment.detected_cores);
 }
 
 auto AppSettings::pendingModelChange() const -> bool
