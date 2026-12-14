@@ -5,12 +5,12 @@ qt_standard_project_setup(REQUIRES 6.8)
 set(F1_QT_BIN_DIR "$<TARGET_FILE_DIR:Qt6::Core>")
 
 # QObject controllers shared by the application and tests/gui. QtCore and QtConcurrent only, no QML module.
-qt_add_library(f1_gui_core STATIC ChatBridge.cpp TelemetryController.cpp)
+qt_add_library(f1_gui_core STATIC AppSettings.cpp ChatBridge.cpp TelemetryController.cpp)
 target_include_directories(f1_gui_core PUBLIC "${PROJECT_SOURCE_DIR}/src")
 target_compile_features(f1_gui_core PUBLIC cxx_std_23)
 target_link_libraries(f1_gui_core
-    PUBLIC Qt6::Core Qt6::Concurrent f1::ai f1::services f1::telemetry
-    PRIVATE f1::assistant f1_warnings)
+    PUBLIC Qt6::Core Qt6::Concurrent f1::ai f1::assistant f1::services f1::telemetry
+    PRIVATE f1_warnings)
 
 qt_add_executable(f1_pulse_gui main.cpp)
 if(WIN32)

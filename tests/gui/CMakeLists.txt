@@ -23,3 +23,13 @@ set_tests_properties(gui.telemetry PROPERTIES
     LABELS unit
     TIMEOUT 60
     ENVIRONMENT_MODIFICATION "${f1_gui_test_environment}")
+
+qt_add_executable(f1_gui_settings_tests AppSettingsTests.cpp)
+target_compile_features(f1_gui_settings_tests PRIVATE cxx_std_23)
+target_link_libraries(f1_gui_settings_tests PRIVATE f1_gui_core Qt6::Test f1_warnings)
+
+add_test(NAME gui.settings COMMAND f1_gui_settings_tests)
+set_tests_properties(gui.settings PROPERTIES
+    LABELS unit
+    TIMEOUT 60
+    ENVIRONMENT_MODIFICATION "${f1_gui_test_environment}")
