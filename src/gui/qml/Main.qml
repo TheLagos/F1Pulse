@@ -156,7 +156,78 @@ ApplicationWindow {
                 onChooseModel: window.showView("settings")
             }
 
-            SettingsView {}
+            SettingsView {
+                settings: window.settings
+                chat: window.chat
+                telemetry: window.telemetry
+                onReloadStarted: toast.reloading = true
+            }
+        }
+    }
+
+    // S16 and E13: one toast at the bottom of the chart column. While a reload from Settings runs it says the chat is
+    // paused; a settings file that was reset on startup shows "Settings reset" for a few seconds.
+    Rectangle {
+        id: toast
+
+        property bool reloading: false
+        property string notice
+
+        readonly property string text: reloading && window.chat.state === ChatBridge.State.Loading
+                                       ? "Loading " + window.chat.modelName + "… chat is paused, telemetry stays usable"
+                                       : notice
+
+        x: Theme.leftPanelWidth + (window.width - Theme.leftPanelWidth - width) / 2
+        y: window.height - height - Theme.space24
+        z: 10
+        visible: text.length > 0
+        width: toastRow.implicitWidth + 2 * Theme.space16
+        height: 40
+        radius: Theme.radiusBlock
+        color: Theme.hover
+        border.width: 1
+        border.color: Theme.divider
+        Accessible.role: Accessible.AlertMessage
+        Accessible.name: text
+
+        RowLayout {
+            id: toastRow
+
+            anchors.centerIn: parent
+            spacing: Theme.space8
+
+            Rectangle {
+                visible: toast.reloading
+                Layout.preferredWidth: 7
+                Layout.preferredHeight: 7
+                radius: 3.5
+                color: Theme.warning
+            }
+            Label {
+                text: toast.text
+                color: Theme.textPrimary
+                font.pixelSize: Theme.fontBody
+            }
+        }
+
+        Timer {
+            id: noticeTimer
+            interval: 4000
+            onTriggered: toast.notice = ""
+        }
+        Connections {
+            target: window.chat
+            function onStateChanged() {
+                if (window.chat.state !== ChatBridge.State.Loading)
+                    toast.reloading = false
+            }
+        }
+        Connections {
+            target: window.settings
+            function onSettingsReset() {
+                toast.notice = "Settings reset"
+                noticeTimer.restart()
+            }
         }
     }
 
