@@ -1,7 +1,15 @@
+#include "assistant/Conversation.hpp"
+#include "assistant/PromptFormat.hpp"
+#include "assistant/TelemetryContext.hpp"
+#include "gui/AppSettings.hpp"
 #include "gui/ChatBridge.hpp"
+#include "gui/ChatMessageModel.hpp"
 
 #include <QCoreApplication>
+#include <QElapsedTimer>
+#include <QSettings>
 #include <QSignalSpy>
+#include <QTemporaryDir>
 #include <QThread>
 #include <QtTest>
 
@@ -10,6 +18,7 @@
 #include <condition_variable>
 #include <expected>
 #include <functional>
+#include <future>
 #include <memory>
 #include <mutex>
 #include <stop_token>
@@ -22,8 +31,10 @@
 namespace
 {
 namespace ai = f1_pulse::ai;
+namespace assistant = f1_pulse::assistant;
 namespace gui = f1_pulse::gui;
 using gui::ChatBridge;
+using gui::ChatMessageModel;
 
 /// Observations shared between a test and the engine it hands to a bridge (the engine runs on the worker).
 struct Probe
@@ -33,6 +44,13 @@ struct Probe
     std::atomic<bool> destroyed{false};
     std::mutex mutex;
     std::vector<std::string> prompts;
+    std::vector<ai::SamplingParams> params;
+
+    auto prompt(std::size_t index) -> std::string
+    {
+        const std::lock_guard lock(mutex);
+        return prompts.at(index);
+    }
 };
 
 using Script = std::function<void(std::string_view, const ai::CallbackFunction&, std::stop_token)>;
@@ -60,11 +78,12 @@ class ScriptedEngine final : public ai::IAIEngine
     }
 
     auto infer(std::string_view prompt, const ai::CallbackFunction& callback, std::stop_token stop,
-               const ai::SamplingParams&) -> void override
+               const ai::SamplingParams& params) -> void override
     {
         {
             const std::lock_guard lock(m_probe->mutex);
             m_probe->prompts.emplace_back(prompt);
+            m_probe->params.push_back(params);
         }
         m_probe->entered = true;
         if (m_script)
@@ -113,6 +132,82 @@ auto blocking_script(std::shared_ptr<Probe> probe) -> Script
     };
 }
 
+/// A comparison whose key is its label. An empty text has no document, like a selection whose lap is loading.
+auto comparison(const QString& text, const QString& label,
+                assistant::ContextMode mode = assistant::ContextMode::Comparison) -> gui::ComparisonContext
+{
+    if (text.isEmpty())
+    {
+        return {nullptr, label, label, mode};
+    }
+    auto doc = std::make_shared<assistant::ContextDoc>();
+    doc->text = text.toStdString() + "\n";
+    doc->sections = {{"Data", {"DATA", text.toStdString()}}};
+    return {doc, label, label, mode};
+}
+
+/// Answers the Nth prompt with "answer N".
+auto numbered_answers(std::shared_ptr<Probe> probe) -> Script
+{
+    return [probe](std::string_view, const ai::CallbackFunction& callback, std::stop_token)
+    {
+        std::size_t count = 0;
+        {
+            const std::lock_guard lock(probe->mutex);
+            count = probe->prompts.size();
+        }
+        callback(ai::TextChunk{"answer " + std::to_string(count)});
+        callback(ai::Done{});
+    };
+}
+
+auto row_value(const ChatMessageModel& model, int row, int role) -> QVariant
+{
+    return model.data(model.index(row), role);
+}
+
+/// Settings in a private INI file; the default model is "fake.gguf". Must outlive every bridge built from it.
+struct SettingsFixture
+{
+    QTemporaryDir dir;
+    QSettings store{dir.filePath(QStringLiteral("settings.ini")), QSettings::IniFormat};
+    gui::AppSettings settings{store, {12, QStringLiteral("D:/models/fake.gguf")}};
+};
+
+/// A loader that answers each call with the next scripted result and records every request it receives.
+struct ScriptedLoader
+{
+    std::mutex mutex;
+    std::vector<gui::ModelRequest> requests;
+    std::vector<std::function<gui::LoadResult()>> results;
+
+    auto loader() -> gui::EngineLoader
+    {
+        return [this](const gui::ModelRequest& request) -> gui::LoadResult
+        {
+            std::function<gui::LoadResult()> next;
+            {
+                const std::lock_guard lock(mutex);
+                requests.push_back(request);
+                next = results.at(requests.size() - 1);
+            }
+            return next();
+        };
+    }
+
+    auto calls() -> std::size_t
+    {
+        const std::lock_guard lock(mutex);
+        return requests.size();
+    }
+};
+
+auto load_error(gui::LoadErrorKind kind, std::string detail, std::optional<std::uint64_t> required = {},
+                std::optional<std::uint64_t> available = {}) -> gui::LoadResult
+{
+    return std::unexpected(gui::LoadError{kind, std::move(detail), required, available});
+}
+
 auto outcome_of(const QSignalSpy& spy, qsizetype index) -> ChatBridge::Outcome
 {
     return spy.at(index).at(0).value<ChatBridge::Outcome>();
@@ -138,6 +233,31 @@ class ChatBridgeTests final : public QObject
     void loaderSuccessBecomesReady();
     void loaderFailureShowsSetupError();
     void destroyingWhileLoaderRunsJoinsIt();
+    void loaderReceivesTheSettingsModelRequest();
+    void unsupportedModelSetsTheErrorKind();
+    void notEnoughMemoryCarriesTheByteValues();
+    void reloadIsRefusedWhileLoadingOrBusy();
+    void failedReloadStaysFailedAndAllowsRetry();
+    void reloadReleasesTheOldEngineBeforeLoading();
+    void loadResultAfterShutdownIsDropped();
+    void requestCloseWhileLoadingWaitsForTheLoad();
+    void requestCloseWhenReadyClosesAtOnce();
+    void repeatedRequestCloseWhileLoadingDoesNotBlock();
+    void requestCloseAfterShutdownDuringLoadReportsOnce();
+    void multiTurnKeepsEarlierTurnsInThePrompt();
+    void newChatClearsAndStopsARunningAnswer();
+    void comparisonChangeClearsTheChatButAReloadOfTheSameDoesNot();
+    void promptOverflowIsAnInlineErrorAndKeepsTheChat();
+    void staleOverflowIsDroppedAfterNewChatOrComparison();
+    void pendingOverflowIsDroppedAfterANewerQuestion();
+    void engineOverflowCanBeRetriedWithoutOlderTurns();
+    void emptyAnswerIsAnInlineErrorAndNotRemembered();
+    void stoppedAnswerIsMarkedAndNotRemembered();
+    void generationFailureIsAnInlineError();
+    void failedReloadKeepsTheConversation();
+    void promptAndSamplingFollowTheSettings();
+    void contextSectionsBytesAndBudgetAreExposed();
+    void limitsMatchTheFitTest();
 };
 
 void ChatBridgeTests::eventsArriveOnGuiThreadInOrder()
@@ -164,7 +284,7 @@ void ChatBridgeTests::eventsArriveOnGuiThreadInOrder()
                      });
     QSignalSpy finished(&bridge, &ChatBridge::answerFinished);
 
-    bridge.setContext(QStringLiteral("LAP 3"), QStringLiteral("HAM vs VER"));
+    bridge.setComparison(comparison(QStringLiteral("LAP 3"), QStringLiteral("HAM vs VER")));
     QVERIFY(bridge.ask(QStringLiteral("Who was faster?")));
     QCOMPARE(bridge.state(), ChatBridge::State::Busy);
 
@@ -182,7 +302,7 @@ void ChatBridgeTests::promptCarriesGroundingContextAndQuestion()
     ChatBridge bridge(make_engine(probe), QStringLiteral("fake"));
     QSignalSpy finished(&bridge, &ChatBridge::answerFinished);
 
-    bridge.setContext(QStringLiteral("CONTEXT-MARKER peak speed"), QStringLiteral("HAM vs VER"));
+    bridge.setComparison(comparison(QStringLiteral("CONTEXT-MARKER peak speed"), QStringLiteral("HAM vs VER")));
     QVERIFY(bridge.ask(QStringLiteral("Яка різниця? <|eot_id|>")));
     QTRY_COMPARE(finished.count(), 1);
 
@@ -217,10 +337,10 @@ void ChatBridgeTests::staleEventsAreIgnoredAfterNewAsk()
     QObject::connect(&bridge, &ChatBridge::chunkReceived, this, [&](const QString& text) { chunks << text; });
     QSignalSpy finished(&bridge, &ChatBridge::answerFinished);
 
-    bridge.setContext(QStringLiteral("ctx"), QStringLiteral("A"));
+    bridge.setComparison(comparison(QStringLiteral("ctx"), QStringLiteral("A")));
     QVERIFY(bridge.ask(QStringLiteral("first")));
     QTRY_VERIFY(probe->entered.load());
-    bridge.setContext(QStringLiteral("ctx 2"), QStringLiteral("B")); // cancels "first", back to Ready
+    bridge.setComparison(comparison(QStringLiteral("ctx 2"), QStringLiteral("B"))); // cancels "first", back to Ready
     QCOMPARE(bridge.state(), ChatBridge::State::Ready);
     QVERIFY(bridge.ask(QStringLiteral("second")));
 
@@ -246,7 +366,7 @@ void ChatBridgeTests::stopCancelsAndKeepsPartialAnswer()
                       QStringLiteral("fake"));
     QSignalSpy finished(&bridge, &ChatBridge::answerFinished);
 
-    bridge.setContext(QStringLiteral("ctx"), QStringLiteral("A"));
+    bridge.setComparison(comparison(QStringLiteral("ctx"), QStringLiteral("A")));
     QVERIFY(bridge.ask(QStringLiteral("q")));
     QTRY_COMPARE(bridge.liveAnswer(), QStringLiteral("partial"));
     bridge.stop();
@@ -263,10 +383,10 @@ void ChatBridgeTests::setContextCancelsActiveRequest()
     ChatBridge bridge(make_engine(probe, blocking_script(probe)), QStringLiteral("fake"));
     QSignalSpy finished(&bridge, &ChatBridge::answerFinished);
 
-    bridge.setContext(QStringLiteral("ctx"), QStringLiteral("A"));
+    bridge.setComparison(comparison(QStringLiteral("ctx"), QStringLiteral("A")));
     QVERIFY(bridge.ask(QStringLiteral("q")));
     QTRY_VERIFY(probe->entered.load());
-    bridge.setContext(QStringLiteral("other"), QStringLiteral("B"));
+    bridge.setComparison(comparison(QStringLiteral("other"), QStringLiteral("B")));
 
     QCOMPARE(bridge.state(), ChatBridge::State::Ready);
     QTRY_VERIFY(probe->stop_seen.load());
@@ -285,7 +405,7 @@ void ChatBridgeTests::contextOverflowIsReported()
         QStringLiteral("fake"));
     QSignalSpy finished(&bridge, &ChatBridge::answerFinished);
 
-    bridge.setContext(QStringLiteral("ctx"), QStringLiteral("A"));
+    bridge.setComparison(comparison(QStringLiteral("ctx"), QStringLiteral("A")));
     QVERIFY(bridge.ask(QStringLiteral("q")));
     QTRY_COMPARE(finished.count(), 1);
     QCOMPARE(outcome_of(finished, 0), ChatBridge::Outcome::ContextOverflow);
@@ -300,7 +420,7 @@ void ChatBridgeTests::rejectedSubmitKeepsReady()
     QSignalSpy finished(&bridge, &ChatBridge::answerFinished);
     QSignalSpy state_changed(&bridge, &ChatBridge::stateChanged);
 
-    bridge.setContext(QStringLiteral("ctx"), QStringLiteral("A"));
+    bridge.setComparison(comparison(QStringLiteral("ctx"), QStringLiteral("A")));
     QVERIFY(!bridge.ask(QStringLiteral("q")));
     QCOMPARE(bridge.state(), ChatBridge::State::Ready);
     QTest::qWait(20);
@@ -315,7 +435,7 @@ void ChatBridgeTests::invalidQuestionsAreRejected()
     QSignalSpy finished(&bridge, &ChatBridge::answerFinished);
 
     QVERIFY(!bridge.ask(QStringLiteral("no context yet")));
-    bridge.setContext(QStringLiteral("ctx"), QStringLiteral("A"));
+    bridge.setComparison(comparison(QStringLiteral("ctx"), QStringLiteral("A")));
     QVERIFY(!bridge.ask(QString()));
     // 513 two-byte characters = 1,026 UTF-8 bytes: over the 1,024-byte cap.
     QVERIFY(!bridge.ask(QString(513, QChar(0x0457))));
@@ -334,12 +454,12 @@ void ChatBridgeTests::contextStateFollowsSetContext()
     QSignalSpy changed(&bridge, &ChatBridge::contextChanged);
     QVERIFY(!bridge.hasContext());
 
-    bridge.setContext(QStringLiteral("ctx"), QStringLiteral("HAM vs VER · Lap 3"));
+    bridge.setComparison(comparison(QStringLiteral("ctx"), QStringLiteral("HAM vs VER · Lap 3")));
     QVERIFY(bridge.hasContext());
     QCOMPARE(bridge.contextLabel(), QStringLiteral("HAM vs VER · Lap 3"));
 
-    // A new selection clears the context while its lap loads: the input is disabled, questions are rejected.
-    bridge.setContext({}, {});
+    // While a selection's lap loads it has no context: the input is disabled, questions are rejected.
+    bridge.setComparison(comparison({}, QStringLiteral("HAM vs VER · Lap 3")));
     QVERIFY(!bridge.hasContext());
     QVERIFY(!bridge.ask(QStringLiteral("q")));
     QCOMPARE(bridge.state(), ChatBridge::State::Ready);
@@ -354,7 +474,7 @@ void ChatBridgeTests::destroyingMidGenerationReturnsAndDeliversNothing()
     QObject::connect(bridge.get(), &ChatBridge::chunkReceived, this, [&] { ++delivered; });
     QObject::connect(bridge.get(), &ChatBridge::answerFinished, this, [&] { ++delivered; });
 
-    bridge->setContext(QStringLiteral("ctx"), QStringLiteral("A"));
+    bridge->setComparison(comparison(QStringLiteral("ctx"), QStringLiteral("A")));
     QVERIFY(bridge->ask(QStringLiteral("q")));
     QTRY_VERIFY(probe->entered.load());
 
@@ -371,7 +491,7 @@ void ChatBridgeTests::shutdownTwiceIsSafeAndAskIsRejectedAfterIt()
 {
     auto probe = std::make_shared<Probe>();
     ChatBridge bridge(make_engine(probe), QStringLiteral("fake"));
-    bridge.setContext(QStringLiteral("ctx"), QStringLiteral("A"));
+    bridge.setComparison(comparison(QStringLiteral("ctx"), QStringLiteral("A")));
 
     bridge.shutdown();
     QVERIFY(probe->destroyed.load()); // the engine is released by shutdown(), not later
@@ -379,8 +499,8 @@ void ChatBridgeTests::shutdownTwiceIsSafeAndAskIsRejectedAfterIt()
 
     QCOMPARE(bridge.state(), ChatBridge::State::Closing);
     QVERIFY(!bridge.ask(QStringLiteral("q")));
-    bridge.stop();                                               // no service: must be a no-op
-    bridge.setContext(QStringLiteral("x"), QStringLiteral("B")); // likewise
+    bridge.stop();                                                              // no service: must be a no-op
+    bridge.setComparison(comparison(QStringLiteral("x"), QStringLiteral("B"))); // likewise
     QCOMPARE(bridge.state(), ChatBridge::State::Closing);
 }
 
@@ -389,13 +509,15 @@ void ChatBridgeTests::loaderSuccessBecomesReady()
     auto probe = std::make_shared<Probe>();
     std::atomic<bool> loaded_off_gui_thread{false};
     const auto gui_thread = std::this_thread::get_id();
+    SettingsFixture fixture;
     ChatBridge bridge(
-        [&, probe]() -> gui::LoadResult
+        [&, probe](const gui::ModelRequest&) -> gui::LoadResult
         {
             loaded_off_gui_thread = std::this_thread::get_id() != gui_thread;
-            return gui::LoadedEngine{make_engine(probe), "Loading model: fake.gguf\n"};
+            return gui::LoadedEngine{make_engine(probe), "Loading model: fake.gguf\n", 4096};
         },
-        QStringLiteral("fake"));
+        fixture.settings);
+    QCOMPARE(bridge.modelName(), QStringLiteral("fake"));
     QCOMPARE(bridge.state(), ChatBridge::State::Loading);
     QVERIFY(!bridge.ask(QStringLiteral("q")));
 
@@ -403,18 +525,24 @@ void ChatBridgeTests::loaderSuccessBecomesReady()
     QVERIFY(loaded_off_gui_thread.load());
 
     QSignalSpy finished(&bridge, &ChatBridge::answerFinished);
-    bridge.setContext(QStringLiteral("ctx"), QStringLiteral("A"));
+    bridge.setComparison(comparison(QStringLiteral("ctx"), QStringLiteral("A")));
     QVERIFY(bridge.ask(QStringLiteral("q")));
     QTRY_COMPARE(finished.count(), 1);
 }
 
 void ChatBridgeTests::loaderFailureShowsSetupError()
 {
-    ChatBridge bridge([]() -> gui::LoadResult { return std::unexpected(std::string{"Model file not found: x.gguf"}); },
-                      QStringLiteral("x"));
+    SettingsFixture fixture;
+    ChatBridge bridge([](const gui::ModelRequest&)
+                      { return load_error(gui::LoadErrorKind::LoadFailed, "Model file not found: x.gguf"); },
+                      fixture.settings);
     QTRY_COMPARE(bridge.state(), ChatBridge::State::Failed);
     QVERIFY(bridge.statusText().contains(QStringLiteral("Model file not found: x.gguf")));
-    bridge.setContext(QStringLiteral("ctx"), QStringLiteral("A"));
+    QCOMPARE(bridge.errorKind(), ChatBridge::ErrorKind::LoadFailed);
+    QCOMPARE(bridge.errorDetail(), QStringLiteral("Model file not found: x.gguf"));
+    QVERIFY(bridge.requiredRam().isNull());
+    QVERIFY(bridge.availableRam().isNull());
+    bridge.setComparison(comparison(QStringLiteral("ctx"), QStringLiteral("A")));
     QVERIFY(!bridge.ask(QStringLiteral("q")));
 }
 
@@ -422,14 +550,15 @@ void ChatBridgeTests::destroyingWhileLoaderRunsJoinsIt()
 {
     auto probe = std::make_shared<Probe>();
     auto loader_finished = std::make_shared<std::atomic<bool>>(false);
+    SettingsFixture fixture;
     auto bridge = std::make_unique<ChatBridge>(
-        [probe, loader_finished]() -> gui::LoadResult
+        [probe, loader_finished](const gui::ModelRequest&) -> gui::LoadResult
         {
             std::this_thread::sleep_for(std::chrono::milliseconds(200)); // llama.cpp init cannot be interrupted
             loader_finished->store(true);
-            return gui::LoadedEngine{make_engine(probe), {}};
+            return gui::LoadedEngine{make_engine(probe), {}, 4096};
         },
-        QStringLiteral("fake"));
+        fixture.settings);
     int state_changes = 0;
     QObject::connect(bridge.get(), &ChatBridge::stateChanged, this, [&] { ++state_changes; });
 
@@ -440,6 +569,739 @@ void ChatBridgeTests::destroyingWhileLoaderRunsJoinsIt()
     QCoreApplication::processEvents();
     QTest::qWait(50);
     QVERIFY(state_changes <= 1); // at most the Closing transition from shutdown(), never Ready
+}
+
+void ChatBridgeTests::loaderReceivesTheSettingsModelRequest()
+{
+    SettingsFixture fixture;
+    fixture.settings.setModelPath(QStringLiteral("D:/models/other.gguf"));
+    fixture.settings.setContextTokens(4096);
+    fixture.settings.setCpuThreads(2);
+    QVERIFY(fixture.settings.pendingModelChange());
+
+    auto probe = std::make_shared<Probe>();
+    ScriptedLoader loader;
+    loader.results = {[probe] { return gui::LoadedEngine{make_engine(probe), {}, 4096}; }};
+    ChatBridge bridge(loader.loader(), fixture.settings);
+    QVERIFY(!fixture.settings.pendingModelChange()); // the load uses the current model settings
+    QCOMPARE(bridge.modelName(), QStringLiteral("other"));
+    QTRY_COMPARE(bridge.state(), ChatBridge::State::Ready);
+
+    const std::lock_guard lock(loader.mutex);
+    QCOMPARE(loader.requests.size(), std::size_t{1});
+    QCOMPARE(loader.requests[0].model, std::filesystem::path(u8"D:/models/other.gguf"));
+    QCOMPARE(loader.requests[0].context_tokens, 4096U);
+    QCOMPARE(loader.requests[0].cpu_threads, 2U);
+    QCOMPARE(bridge.errorKind(), ChatBridge::ErrorKind::None);
+}
+
+// E6 and E14: a GGUF that is not llama.
+void ChatBridgeTests::unsupportedModelSetsTheErrorKind()
+{
+    SettingsFixture fixture;
+    ChatBridge bridge(
+        [](const gui::ModelRequest&)
+        {
+            return load_error(gui::LoadErrorKind::UnsupportedModel,
+                              "The model architecture is qwen2. F1Pulse needs a Llama 3.x Instruct GGUF.");
+        },
+        fixture.settings);
+    QSignalSpy error_changed(&bridge, &ChatBridge::errorChanged);
+    QTRY_COMPARE(bridge.state(), ChatBridge::State::Failed);
+    QCOMPARE(bridge.errorKind(), ChatBridge::ErrorKind::UnsupportedModel);
+    QVERIFY(bridge.errorDetail().contains(QStringLiteral("qwen2")));
+    QVERIFY(bridge.requiredRam().isNull());
+    QVERIFY(bridge.availableRam().isNull());
+    QCOMPARE(error_changed.count(), 1);
+}
+
+// E7: the refusal carries the numbers the card shows.
+void ChatBridgeTests::notEnoughMemoryCarriesTheByteValues()
+{
+    constexpr std::uint64_t gib = std::uint64_t{1} << 30;
+    SettingsFixture fixture;
+    ChatBridge bridge(
+        [](const gui::ModelRequest&)
+        {
+            return load_error(gui::LoadErrorKind::NotEnoughMemory, "Insufficient available RAM after reserve.",
+                              4 * gib + gib / 4, 3 * gib);
+        },
+        fixture.settings);
+    QTRY_COMPARE(bridge.state(), ChatBridge::State::Failed);
+    QCOMPARE(bridge.errorKind(), ChatBridge::ErrorKind::NotEnoughMemory);
+    QCOMPARE(bridge.requiredRam(), QVariant(QStringLiteral("4.25 GiB")));
+    QCOMPARE(bridge.availableRam(), QVariant(QStringLiteral("3.00 GiB")));
+}
+
+void ChatBridgeTests::reloadIsRefusedWhileLoadingOrBusy()
+{
+    SettingsFixture fixture;
+    auto probe = std::make_shared<Probe>();
+    std::promise<void> release;
+    auto released = release.get_future().share();
+    ScriptedLoader loader;
+    loader.results = {[probe, released]
+                      {
+                          released.wait();
+                          return gui::LoadedEngine{make_engine(probe, blocking_script(probe)), {}, 4096};
+                      },
+                      [] { return gui::LoadedEngine{make_engine(std::make_shared<Probe>()), {}, 4096}; }};
+    ChatBridge bridge(loader.loader(), fixture.settings);
+    QVERIFY(!bridge.reloadModel()); // Loading
+    release.set_value();
+    QTRY_COMPARE(bridge.state(), ChatBridge::State::Ready);
+
+    bridge.setComparison(comparison(QStringLiteral("ctx"), QStringLiteral("A")));
+    QVERIFY(bridge.ask(QStringLiteral("q")));
+    QTRY_VERIFY(probe->entered.load());
+    QVERIFY(!bridge.reloadModel()); // Busy: a reload would cut the answer
+    QCOMPARE(bridge.state(), ChatBridge::State::Busy);
+    QCOMPARE(loader.calls(), std::size_t{1});
+
+    QSignalSpy finished(&bridge, &ChatBridge::answerFinished);
+    bridge.stop();
+    QTRY_COMPARE(finished.count(), 1);
+    QVERIFY(bridge.reloadModel());
+    QTRY_COMPARE(bridge.state(), ChatBridge::State::Ready);
+    QCOMPARE(loader.calls(), std::size_t{2});
+
+    // A bridge built around an engine has no loader to reload with.
+    ChatBridge fixed(make_engine(std::make_shared<Probe>()), QStringLiteral("fake"));
+    QVERIFY(!fixed.reloadModel());
+}
+
+void ChatBridgeTests::failedReloadStaysFailedAndAllowsRetry()
+{
+    SettingsFixture fixture;
+    auto first = std::make_shared<Probe>();
+    auto third = std::make_shared<Probe>();
+    ScriptedLoader loader;
+    loader.results = {[first] { return gui::LoadedEngine{make_engine(first), {}, 4096}; },
+                      [] { return load_error(gui::LoadErrorKind::LoadFailed, "Failed to initialize model: no"); },
+                      [third] { return gui::LoadedEngine{make_engine(third), {}, 2048}; }};
+    ChatBridge bridge(loader.loader(), fixture.settings);
+    QTRY_COMPARE(bridge.state(), ChatBridge::State::Ready);
+    bridge.setComparison(comparison(QStringLiteral("ctx"), QStringLiteral("A")));
+
+    fixture.settings.setModelPath(QStringLiteral("D:/models/other.gguf"));
+    QVERIFY(fixture.settings.pendingModelChange());
+    QVERIFY(bridge.reloadModel());
+    QVERIFY(!fixture.settings.pendingModelChange());
+    QCOMPARE(bridge.state(), ChatBridge::State::Loading);
+    QCOMPARE(bridge.modelName(), QStringLiteral("other"));
+    QTRY_COMPARE(bridge.state(), ChatBridge::State::Failed);
+    QVERIFY(first->destroyed.load());
+    QCOMPARE(bridge.errorKind(), ChatBridge::ErrorKind::LoadFailed);
+    QVERIFY(!bridge.ask(QStringLiteral("q")));
+    QVERIFY(bridge.hasContext()); // the comparison survives the reload
+
+    QVERIFY(bridge.reloadModel()); // Failed allows a retry
+    QCOMPARE(bridge.errorKind(), ChatBridge::ErrorKind::None);
+    QTRY_COMPARE(bridge.state(), ChatBridge::State::Ready);
+    QCOMPARE(bridge.contextTokens(), 2048U);
+    QSignalSpy finished(&bridge, &ChatBridge::answerFinished);
+    QVERIFY(bridge.ask(QStringLiteral("q")));
+    QTRY_COMPARE(finished.count(), 1);
+    QVERIFY(third->entered.load());
+}
+
+void ChatBridgeTests::reloadReleasesTheOldEngineBeforeLoading()
+{
+    SettingsFixture fixture;
+    auto first = std::make_shared<Probe>();
+    auto released_before_load = std::make_shared<std::atomic<bool>>(false);
+    ScriptedLoader loader;
+    loader.results = {[first] { return gui::LoadedEngine{make_engine(first), {}, 4096}; },
+                      [first, released_before_load]
+                      {
+                          // Two models never share RAM: the old engine is gone when the new load starts.
+                          released_before_load->store(first->destroyed.load());
+                          return gui::LoadedEngine{make_engine(std::make_shared<Probe>()), {}, 4096};
+                      }};
+    ChatBridge bridge(loader.loader(), fixture.settings);
+    QTRY_COMPARE(bridge.state(), ChatBridge::State::Ready);
+    QVERIFY(bridge.reloadModel());
+    QTRY_COMPARE(bridge.state(), ChatBridge::State::Ready);
+    QVERIFY(released_before_load->load());
+}
+
+void ChatBridgeTests::loadResultAfterShutdownIsDropped()
+{
+    SettingsFixture fixture;
+    auto probe = std::make_shared<Probe>();
+    ChatBridge bridge(
+        [probe](const gui::ModelRequest&) -> gui::LoadResult
+        {
+            std::this_thread::sleep_for(std::chrono::milliseconds(100));
+            return gui::LoadedEngine{make_engine(probe), {}, 4096};
+        },
+        fixture.settings);
+    QSignalSpy state_changed(&bridge, &ChatBridge::stateChanged);
+
+    bridge.shutdown(); // joins the loader; its result is already posted
+    QCOMPARE(bridge.state(), ChatBridge::State::Closing);
+    QCoreApplication::processEvents();
+    QTest::qWait(50);
+    QVERIFY(probe->destroyed.load()); // dropped and released on the GUI thread
+    QCOMPARE(bridge.state(), ChatBridge::State::Closing);
+    QCOMPARE(state_changed.count(), 1);
+}
+
+// E16: closing during a load cannot interrupt llama.cpp, so the window waits without blocking the GUI thread.
+void ChatBridgeTests::requestCloseWhileLoadingWaitsForTheLoad()
+{
+    SettingsFixture fixture;
+    auto probe = std::make_shared<Probe>();
+    std::promise<void> release;
+    auto released = release.get_future().share();
+    ChatBridge bridge(
+        [probe, released](const gui::ModelRequest&) -> gui::LoadResult
+        {
+            released.wait();
+            return gui::LoadedEngine{make_engine(probe), {}, 4096};
+        },
+        fixture.settings);
+    QSignalSpy close_ready(&bridge, &ChatBridge::closeReady);
+    QSignalSpy waits_changed(&bridge, &ChatBridge::closingWaitsForLoadChanged);
+
+    bridge.requestClose(); // returns at once
+    QCOMPARE(bridge.state(), ChatBridge::State::Closing);
+    QVERIFY(bridge.closingWaitsForLoad());
+    QCOMPARE(waits_changed.count(), 1);
+    QTest::qWait(30);
+    QCOMPARE(close_ready.count(), 0);
+    QVERIFY(!bridge.reloadModel());
+
+    release.set_value();
+    QTRY_COMPARE(close_ready.count(), 1);
+    QVERIFY(probe->destroyed.load()); // the loaded engine is released, never made Ready
+    QCOMPARE(bridge.state(), ChatBridge::State::Closing);
+    QVERIFY(!bridge.ask(QStringLiteral("q")));
+}
+
+void ChatBridgeTests::requestCloseWhenReadyClosesAtOnce()
+{
+    auto probe = std::make_shared<Probe>();
+    ChatBridge bridge(make_engine(probe), QStringLiteral("fake"));
+    QSignalSpy close_ready(&bridge, &ChatBridge::closeReady);
+    bridge.requestClose();
+    QCOMPARE(close_ready.count(), 1);
+    QVERIFY(!bridge.closingWaitsForLoad());
+    QVERIFY(probe->destroyed.load());
+    QCOMPARE(bridge.state(), ChatBridge::State::Closing);
+    bridge.requestClose(); // already closed: reported once only
+    QCOMPARE(close_ready.count(), 1);
+}
+
+// The app's aboutToQuit handler may shut the bridge down while a close waits for the load; a later close request
+// must still be answered, once.
+void ChatBridgeTests::requestCloseAfterShutdownDuringLoadReportsOnce()
+{
+    SettingsFixture fixture;
+    auto probe = std::make_shared<Probe>();
+    std::promise<void> release;
+    auto released = release.get_future().share();
+    ChatBridge bridge(
+        [probe, released](const gui::ModelRequest&) -> gui::LoadResult
+        {
+            released.wait_for(std::chrono::seconds(2));
+            return gui::LoadedEngine{make_engine(probe), {}, 4096};
+        },
+        fixture.settings);
+    QSignalSpy close_ready(&bridge, &ChatBridge::closeReady);
+
+    bridge.requestClose(); // waits for the load
+    QVERIFY(bridge.closingWaitsForLoad());
+    release.set_value();
+    bridge.shutdown(); // joins the loader; its result is dropped
+    QTest::qWait(30);
+    QCOMPARE(close_ready.count(), 0);
+
+    bridge.requestClose();
+    QCOMPARE(close_ready.count(), 1);
+    bridge.requestClose();
+    QCOMPARE(close_ready.count(), 1);
+}
+
+// The window may ask to close again while it waits for the load: that must neither block nor report twice.
+void ChatBridgeTests::repeatedRequestCloseWhileLoadingDoesNotBlock()
+{
+    SettingsFixture fixture;
+    auto probe = std::make_shared<Probe>();
+    std::promise<void> release;
+    auto released = release.get_future().share();
+    ChatBridge bridge(
+        [probe, released](const gui::ModelRequest&) -> gui::LoadResult
+        {
+            // Bounded, so a blocking requestClose() fails the timing check instead of hanging the test.
+            released.wait_for(std::chrono::seconds(2));
+            return gui::LoadedEngine{make_engine(probe), {}, 4096};
+        },
+        fixture.settings);
+    QSignalSpy close_ready(&bridge, &ChatBridge::closeReady);
+
+    bridge.requestClose();
+    QElapsedTimer timer;
+    timer.start();
+    bridge.requestClose();
+    bridge.requestClose();
+    QVERIFY2(timer.elapsed() < 500, "a repeated requestClose() waited for the load on the GUI thread");
+    QCOMPARE(bridge.state(), ChatBridge::State::Closing);
+    QVERIFY(bridge.closingWaitsForLoad());
+    QCOMPARE(close_ready.count(), 0);
+
+    release.set_value();
+    QTRY_COMPARE(close_ready.count(), 1);
+    QVERIFY(probe->destroyed.load());
+    bridge.requestClose(); // already closed: nothing more to report
+    QCOMPARE(close_ready.count(), 1);
+}
+
+void ChatBridgeTests::multiTurnKeepsEarlierTurnsInThePrompt()
+{
+    auto probe = std::make_shared<Probe>();
+    ChatBridge bridge(make_engine(probe, numbered_answers(probe)), QStringLiteral("fake"));
+    QSignalSpy finished(&bridge, &ChatBridge::answerFinished);
+    bridge.setComparison(comparison(QStringLiteral("ctx"), QStringLiteral("A")));
+
+    QVERIFY(bridge.ask(QStringLiteral("first question")));
+    QTRY_COMPARE(finished.count(), 1);
+    QVERIFY(bridge.ask(QStringLiteral("second question")));
+    QTRY_COMPARE(finished.count(), 2);
+
+    const auto second = probe->prompt(1);
+    QVERIFY(second.find("first question") != std::string::npos);
+    QVERIFY(second.find("answer 1") != std::string::npos);
+    QVERIFY(second.find("second question") != std::string::npos);
+
+    const auto& messages = *bridge.messages();
+    QCOMPARE(messages.rowCount(), 4);
+    QCOMPARE(row_value(messages, 0, ChatMessageModel::RoleRole).value<ChatMessageModel::Role>(),
+             ChatMessageModel::Role::User);
+    QCOMPARE(row_value(messages, 0, ChatMessageModel::TextRole).toString(), QStringLiteral("first question"));
+    QCOMPARE(row_value(messages, 1, ChatMessageModel::RoleRole).value<ChatMessageModel::Role>(),
+             ChatMessageModel::Role::Assistant);
+    QCOMPARE(row_value(messages, 1, ChatMessageModel::TextRole).toString(), QStringLiteral("answer 1"));
+    QCOMPARE(row_value(messages, 3, ChatMessageModel::TextRole).toString(), QStringLiteral("answer 2"));
+    QVERIFY(!row_value(messages, 3, ChatMessageModel::StreamingRole).toBool());
+    QVERIFY(!row_value(messages, 3, ChatMessageModel::StoppedRole).toBool());
+    QVERIFY(row_value(messages, 3, ChatMessageModel::DurationRole).toDouble() >= 0.0);
+    QVERIFY(!row_value(messages, 3, ChatMessageModel::DurationRole).isNull());
+    QCOMPARE(row_value(messages, 3, ChatMessageModel::ErrorKindRole).value<ChatMessageModel::ErrorKind>(),
+             ChatMessageModel::ErrorKind::None);
+}
+
+void ChatBridgeTests::newChatClearsAndStopsARunningAnswer()
+{
+    auto probe = std::make_shared<Probe>();
+    ChatBridge bridge(
+        make_engine(probe,
+                    [probe](std::string_view prompt, const ai::CallbackFunction& callback, std::stop_token stop)
+                    {
+                        if (prompt.find("WAIT-FOR-STOP") != std::string_view::npos)
+                        {
+                            wait_for_stop(stop);
+                            probe->stop_seen = true;
+                            callback(ai::Cancelled{});
+                            return;
+                        }
+                        callback(ai::TextChunk{"remembered answer"});
+                        callback(ai::Done{});
+                    }),
+        QStringLiteral("fake"));
+    QSignalSpy finished(&bridge, &ChatBridge::answerFinished);
+    QSignalSpy cleared(&bridge, &ChatBridge::chatCleared);
+    bridge.setComparison(comparison(QStringLiteral("ctx"), QStringLiteral("A")));
+    QCOMPARE(cleared.count(), 0); // the first comparison has nothing to clear
+
+    QVERIFY(bridge.ask(QStringLiteral("first question")));
+    QTRY_COMPARE(finished.count(), 1);
+    probe->entered = false; // set again once the worker runs the next request
+    QVERIFY(bridge.ask(QStringLiteral("WAIT-FOR-STOP")));
+    QCOMPARE(bridge.state(), ChatBridge::State::Busy);
+    QTRY_VERIFY(probe->entered.load());
+
+    bridge.newChat();
+    QCOMPARE(bridge.state(), ChatBridge::State::Ready);
+    QCOMPARE(cleared.count(), 1);
+    QCOMPARE(bridge.messages()->rowCount(), 0);
+    QCOMPARE(bridge.liveAnswer(), QString());
+    QTRY_VERIFY(probe->stop_seen.load());
+    QTest::qWait(50);
+    QCOMPARE(finished.count(), 1); // the stopped answer's events are stale
+
+    QVERIFY(bridge.ask(QStringLiteral("next question")));
+    QTRY_COMPARE(finished.count(), 2);
+    QVERIFY(probe->prompt(2).find("first question") == std::string::npos);
+    QVERIFY(probe->prompt(2).find("remembered answer") == std::string::npos);
+    QVERIFY(bridge.hasContext()); // the comparison stays
+}
+
+void ChatBridgeTests::comparisonChangeClearsTheChatButAReloadOfTheSameDoesNot()
+{
+    auto probe = std::make_shared<Probe>();
+    ChatBridge bridge(make_engine(probe, numbered_answers(probe)), QStringLiteral("fake"));
+    QSignalSpy finished(&bridge, &ChatBridge::answerFinished);
+    QSignalSpy cleared(&bridge, &ChatBridge::chatCleared);
+    bridge.setComparison(comparison(QStringLiteral("ctx"), QStringLiteral("HAM|VER|3")));
+    QVERIFY(bridge.ask(QStringLiteral("q1")));
+    QTRY_COMPARE(finished.count(), 1);
+
+    // The same selection loading again (no document, then the document) keeps the chat.
+    bridge.setComparison(comparison({}, QStringLiteral("HAM|VER|3")));
+    QVERIFY(!bridge.hasContext());
+    bridge.setComparison(comparison(QStringLiteral("ctx"), QStringLiteral("HAM|VER|3")));
+    QCOMPARE(cleared.count(), 0);
+    QCOMPARE(bridge.messages()->rowCount(), 2);
+
+    // Another lap is another comparison: the chat is cleared as soon as it is selected.
+    bridge.setComparison(comparison({}, QStringLiteral("HAM|VER|4")));
+    QCOMPARE(cleared.count(), 1);
+    QCOMPARE(bridge.messages()->rowCount(), 0);
+    bridge.setComparison(comparison(QStringLiteral("ctx 4"), QStringLiteral("HAM|VER|4")));
+    QCOMPARE(cleared.count(), 1);
+    QVERIFY(bridge.ask(QStringLiteral("q2")));
+    QTRY_COMPARE(finished.count(), 2);
+    QVERIFY(probe->prompt(1).find("q1") == std::string::npos);
+    QVERIFY(probe->prompt(1).find("CONTEXT\nctx 4") != std::string::npos);
+}
+
+// E9 from the budget: the context and the question alone do not fit, so nothing is submitted.
+void ChatBridgeTests::promptOverflowIsAnInlineErrorAndKeepsTheChat()
+{
+    auto probe = std::make_shared<Probe>();
+    // 1,200 tokens of context: a 512-token answer leaves no room for the context.
+    ChatBridge bridge(make_engine(probe, numbered_answers(probe)), QStringLiteral("fake"), nullptr, 1200);
+    QSignalSpy finished(&bridge, &ChatBridge::answerFinished);
+    bridge.setComparison(comparison(QStringLiteral("small"), QStringLiteral("A")));
+    QVERIFY(bridge.ask(QStringLiteral("q1")));
+    QTRY_COMPARE(finished.count(), 1);
+
+    bridge.setComparison(comparison(QString(2000, QLatin1Char('x')), QStringLiteral("A")));
+    QVERIFY(bridge.ask(QStringLiteral("q2"))); // taken: the answer is an inline error
+    QCOMPARE(bridge.state(), ChatBridge::State::Ready);
+    QTRY_COMPARE(finished.count(), 2); // queued, so the v0.1 panel has added its pending row first
+    QCOMPARE(finished.at(1).at(0).value<ChatBridge::Outcome>(), ChatBridge::Outcome::ContextOverflow);
+    {
+        const std::lock_guard lock(probe->mutex);
+        QCOMPARE(probe->prompts.size(), std::size_t{1}); // nothing was submitted
+    }
+    const auto& messages = *bridge.messages();
+    QCOMPARE(messages.rowCount(), 4); // the earlier exchange stays
+    QCOMPARE(row_value(messages, 2, ChatMessageModel::TextRole).toString(), QStringLiteral("q2"));
+    QCOMPARE(row_value(messages, 3, ChatMessageModel::ErrorKindRole).value<ChatMessageModel::ErrorKind>(),
+             ChatMessageModel::ErrorKind::Overflow);
+    QVERIFY(!row_value(messages, 3, ChatMessageModel::StreamingRole).toBool());
+
+    // Retrying cannot help when the context alone is too large: the card stays an Overflow.
+    QVERIFY(bridge.retryWithoutOlder());
+    QCOMPARE(messages.rowCount(), 4);
+    QCOMPARE(row_value(messages, 3, ChatMessageModel::ErrorKindRole).value<ChatMessageModel::ErrorKind>(),
+             ChatMessageModel::ErrorKind::Overflow);
+    QTRY_COMPARE(finished.count(), 3);
+
+    // The failed retry forgot nothing: the next question still carries the first exchange.
+    bridge.setComparison(comparison(QStringLiteral("small"), QStringLiteral("A")));
+    QVERIFY(bridge.ask(QStringLiteral("q3")));
+    QTRY_COMPARE(finished.count(), 4);
+    const auto next = probe->prompt(1);
+    QVERIFY(next.find("q1") != std::string::npos);
+    QVERIFY(next.find("answer 1") != std::string::npos);
+    QVERIFY(next.find("q3") != std::string::npos);
+}
+
+// A budget Overflow is reported queued; a new chat or comparison before it arrives makes it stale.
+void ChatBridgeTests::staleOverflowIsDroppedAfterNewChatOrComparison()
+{
+    auto probe = std::make_shared<Probe>();
+    ChatBridge bridge(make_engine(probe), QStringLiteral("fake"), nullptr, 1200);
+    QSignalSpy finished(&bridge, &ChatBridge::answerFinished);
+    const auto too_large = QString(2000, QLatin1Char('x'));
+
+    bridge.setComparison(comparison(too_large, QStringLiteral("A")));
+    QVERIFY(bridge.ask(QStringLiteral("q1"))); // an inline Overflow, reported after this returns
+    bridge.newChat();
+    QTest::qWait(30);
+    QCOMPARE(finished.count(), 0);
+
+    QVERIFY(bridge.ask(QStringLiteral("q2")));
+    bridge.setComparison(comparison(too_large, QStringLiteral("B")));
+    QTest::qWait(30);
+    QCOMPARE(finished.count(), 0);
+
+    // Still reported when nothing intervenes.
+    QVERIFY(bridge.ask(QStringLiteral("q3")));
+    QTRY_COMPARE(finished.count(), 1);
+    QCOMPARE(outcome_of(finished, 0), ChatBridge::Outcome::ContextOverflow);
+}
+
+// A newer question replaces the pending Overflow report: only the newer one is reported.
+void ChatBridgeTests::pendingOverflowIsDroppedAfterANewerQuestion()
+{
+    auto probe = std::make_shared<Probe>();
+    ChatBridge bridge(make_engine(probe), QStringLiteral("fake"), nullptr, 1200);
+    QSignalSpy finished(&bridge, &ChatBridge::answerFinished);
+    bridge.setComparison(comparison(QString(2000, QLatin1Char('x')), QStringLiteral("A")));
+
+    QVERIFY(bridge.ask(QStringLiteral("q1"))); // Overflow, reported after this returns
+    QVERIFY(bridge.ask(QStringLiteral("q2"))); // Ready again at once: a newer Overflow
+    QTRY_COMPARE(finished.count(), 1);
+    QTest::qWait(30);
+    QCOMPARE(finished.count(), 1);
+    QCOMPARE(outcome_of(finished, 0), ChatBridge::Outcome::ContextOverflow);
+    QCOMPARE(bridge.messages()->rowCount(), 4);
+}
+
+// E9 from the engine: the estimate let the prompt through, the engine refused it, and the retry drops history.
+void ChatBridgeTests::engineOverflowCanBeRetriedWithoutOlderTurns()
+{
+    auto probe = std::make_shared<Probe>();
+    ChatBridge bridge(
+        make_engine(probe,
+                    [](std::string_view prompt, const ai::CallbackFunction& callback, std::stop_token)
+                    {
+                        if (prompt.find("old answer") != std::string_view::npos)
+                        {
+                            callback(
+                                ai::Failed{ai::EngineError{ai::EngineErrorCode::ContextOverflow, "too many tokens"}});
+                            return;
+                        }
+                        callback(ai::TextChunk{prompt.find("SECOND-Q") != std::string_view::npos ? "new answer"
+                                                                                                 : "old answer"});
+                        callback(ai::Done{});
+                    }),
+        QStringLiteral("fake"));
+    QSignalSpy finished(&bridge, &ChatBridge::answerFinished);
+    bridge.setComparison(comparison(QStringLiteral("ctx"), QStringLiteral("A")));
+    QVERIFY(!bridge.retryWithoutOlder()); // nothing to retry
+    QVERIFY(bridge.ask(QStringLiteral("q1")));
+    QTRY_COMPARE(finished.count(), 1);
+    QVERIFY(bridge.ask(QStringLiteral("SECOND-Q")));
+    QTRY_COMPARE(finished.count(), 2);
+    QCOMPARE(finished.at(1).at(0).value<ChatBridge::Outcome>(), ChatBridge::Outcome::ContextOverflow);
+
+    const auto& messages = *bridge.messages();
+    QCOMPARE(messages.rowCount(), 4);
+    QCOMPARE(row_value(messages, 3, ChatMessageModel::ErrorKindRole).value<ChatMessageModel::ErrorKind>(),
+             ChatMessageModel::ErrorKind::Overflow);
+
+    QVERIFY(bridge.retryWithoutOlder());
+    QCOMPARE(bridge.state(), ChatBridge::State::Busy);
+    QTRY_COMPARE(finished.count(), 3);
+    QCOMPARE(finished.at(2).at(0).value<ChatBridge::Outcome>(), ChatBridge::Outcome::Done);
+    QCOMPARE(messages.rowCount(), 4); // the error card became the answer
+    QCOMPARE(row_value(messages, 3, ChatMessageModel::TextRole).toString(), QStringLiteral("new answer"));
+    QCOMPARE(row_value(messages, 3, ChatMessageModel::ErrorKindRole).value<ChatMessageModel::ErrorKind>(),
+             ChatMessageModel::ErrorKind::None);
+    const auto retried = probe->prompt(2);
+    QVERIFY(retried.find("old answer") == std::string::npos);
+    QVERIFY(retried.find("SECOND-Q") != std::string::npos);
+    QVERIFY(!bridge.retryWithoutOlder()); // the pending question was answered
+}
+
+// E12
+void ChatBridgeTests::emptyAnswerIsAnInlineErrorAndNotRemembered()
+{
+    auto probe = std::make_shared<Probe>();
+    ChatBridge bridge(make_engine(probe,
+                                  [](std::string_view prompt, const ai::CallbackFunction& callback, std::stop_token)
+                                  {
+                                      if (prompt.find("EMPTY-PLEASE") != std::string_view::npos)
+                                      {
+                                          callback(ai::TextChunk{" \n "});
+                                      }
+                                      else
+                                      {
+                                          callback(ai::TextChunk{"fine"});
+                                      }
+                                      callback(ai::Done{});
+                                  }),
+                      QStringLiteral("fake"));
+    QSignalSpy finished(&bridge, &ChatBridge::answerFinished);
+    bridge.setComparison(comparison(QStringLiteral("ctx"), QStringLiteral("A")));
+    QVERIFY(bridge.ask(QStringLiteral("EMPTY-PLEASE")));
+    QTRY_COMPARE(finished.count(), 1);
+    const auto& messages = *bridge.messages();
+    QCOMPARE(row_value(messages, 1, ChatMessageModel::ErrorKindRole).value<ChatMessageModel::ErrorKind>(),
+             ChatMessageModel::ErrorKind::Empty);
+    QVERIFY(row_value(messages, 1, ChatMessageModel::TextRole).toString().isEmpty());
+
+    QVERIFY(bridge.ask(QStringLiteral("again")));
+    QTRY_COMPARE(finished.count(), 2);
+    QVERIFY(probe->prompt(1).find("EMPTY-PLEASE") == std::string::npos);
+}
+
+// E11
+void ChatBridgeTests::stoppedAnswerIsMarkedAndNotRemembered()
+{
+    auto probe = std::make_shared<Probe>();
+    ChatBridge bridge(
+        make_engine(probe,
+                    [](std::string_view prompt, const ai::CallbackFunction& callback, std::stop_token stop)
+                    {
+                        if (prompt.find("STREAM-UNTIL-STOP") != std::string_view::npos)
+                        {
+                            callback(ai::TextChunk{"partial"});
+                            wait_for_stop(stop);
+                            callback(ai::Cancelled{});
+                            return;
+                        }
+                        callback(ai::TextChunk{"short"});
+                        callback(ai::Done{});
+                    }),
+        QStringLiteral("fake"));
+    QSignalSpy finished(&bridge, &ChatBridge::answerFinished);
+    bridge.setComparison(comparison(QStringLiteral("ctx"), QStringLiteral("A")));
+    QVERIFY(bridge.ask(QStringLiteral("STREAM-UNTIL-STOP")));
+    const auto& messages = *bridge.messages();
+    QTRY_COMPARE(row_value(messages, 1, ChatMessageModel::TextRole).toString(), QStringLiteral("partial"));
+    QVERIFY(row_value(messages, 1, ChatMessageModel::StreamingRole).toBool());
+    bridge.stop();
+    QTRY_COMPARE(finished.count(), 1);
+    QVERIFY(row_value(messages, 1, ChatMessageModel::StoppedRole).toBool());
+    QVERIFY(!row_value(messages, 1, ChatMessageModel::StreamingRole).toBool());
+    QCOMPARE(row_value(messages, 1, ChatMessageModel::TextRole).toString(), QStringLiteral("partial"));
+
+    QVERIFY(bridge.ask(QStringLiteral("next")));
+    QTRY_COMPARE(finished.count(), 2);
+    QVERIFY(probe->prompt(1).find("STREAM-UNTIL-STOP") == std::string::npos);
+}
+
+// E10
+void ChatBridgeTests::generationFailureIsAnInlineError()
+{
+    auto probe = std::make_shared<Probe>();
+    ChatBridge bridge(
+        make_engine(probe, [](std::string_view, const ai::CallbackFunction& callback, std::stop_token)
+                    { callback(ai::Failed{ai::EngineError{ai::EngineErrorCode::DecodeFailed, "decode failed"}}); }),
+        QStringLiteral("fake"));
+    QSignalSpy finished(&bridge, &ChatBridge::answerFinished);
+    bridge.setComparison(comparison(QStringLiteral("ctx"), QStringLiteral("A")));
+    QVERIFY(bridge.ask(QStringLiteral("q")));
+    QTRY_COMPARE(finished.count(), 1);
+    QCOMPARE(finished.at(0).at(0).value<ChatBridge::Outcome>(), ChatBridge::Outcome::Failed);
+    const auto& messages = *bridge.messages();
+    QCOMPARE(row_value(messages, 1, ChatMessageModel::ErrorKindRole).value<ChatMessageModel::ErrorKind>(),
+             ChatMessageModel::ErrorKind::GenerationFailed);
+    QCOMPARE(row_value(messages, 1, ChatMessageModel::ErrorDetailRole).toString(), QStringLiteral("decode failed"));
+    QVERIFY(!bridge.retryWithoutOlder()); // only an overflow is retried without history
+}
+
+void ChatBridgeTests::failedReloadKeepsTheConversation()
+{
+    SettingsFixture fixture;
+    auto first = std::make_shared<Probe>();
+    auto third = std::make_shared<Probe>();
+    ScriptedLoader loader;
+    loader.results = {[first] { return gui::LoadedEngine{make_engine(first, numbered_answers(first)), {}, 4096}; },
+                      [] { return load_error(gui::LoadErrorKind::LoadFailed, "Failed to initialize model: no"); },
+                      [third] { return gui::LoadedEngine{make_engine(third, numbered_answers(third)), {}, 4096}; }};
+    ChatBridge bridge(loader.loader(), fixture.settings);
+    QTRY_COMPARE(bridge.state(), ChatBridge::State::Ready);
+    QSignalSpy finished(&bridge, &ChatBridge::answerFinished);
+    QSignalSpy cleared(&bridge, &ChatBridge::chatCleared);
+    bridge.setComparison(comparison(QStringLiteral("ctx"), QStringLiteral("A")));
+    QVERIFY(bridge.ask(QStringLiteral("before reload")));
+    QTRY_COMPARE(finished.count(), 1);
+
+    QVERIFY(bridge.reloadModel());
+    QTRY_COMPARE(bridge.state(), ChatBridge::State::Failed);
+    QCOMPARE(bridge.messages()->rowCount(), 2);
+    QVERIFY(bridge.reloadModel());
+    QTRY_COMPARE(bridge.state(), ChatBridge::State::Ready);
+    QCOMPARE(bridge.messages()->rowCount(), 2);
+    QCOMPARE(cleared.count(), 0);
+
+    QVERIFY(bridge.ask(QStringLiteral("after reload")));
+    QTRY_COMPARE(finished.count(), 2);
+    const auto prompt = third->prompt(0);
+    QVERIFY(prompt.find("before reload") != std::string::npos);
+    QVERIFY(prompt.find("answer 1") != std::string::npos);
+}
+
+void ChatBridgeTests::promptAndSamplingFollowTheSettings()
+{
+    SettingsFixture fixture;
+    auto& settings = fixture.settings;
+    settings.setAnswerLanguage(gui::AppSettings::AnswerLanguage::English);
+    settings.setDetail(gui::AppSettings::Detail::Brief);
+    settings.setMaxAnswerTokens(256);
+    settings.setTemperature(0.5);
+    settings.setTopP(0.75);
+    settings.setHistoryTurns(0);
+
+    auto probe = std::make_shared<Probe>();
+    ChatBridge bridge(make_engine(probe, numbered_answers(probe)), QStringLiteral("fake"), &settings);
+    QSignalSpy finished(&bridge, &ChatBridge::answerFinished);
+    bridge.setComparison(
+        comparison(QStringLiteral("solo ctx"), QStringLiteral("HAM|-|3"), assistant::ContextMode::Solo));
+    QVERIFY(bridge.ask(QStringLiteral("q1")));
+    QTRY_COMPARE(finished.count(), 1);
+    QVERIFY(bridge.ask(QStringLiteral("q2")));
+    QTRY_COMPARE(finished.count(), 2);
+
+    // The prompt is exactly what Conversation builds from the GUI system text for this mode and style.
+    assistant::Conversation expected;
+    expected.set_system(assistant::system_instructions(assistant::ContextMode::Solo,
+                                                       {assistant::AnswerLanguage::English, assistant::Detail::Brief}));
+    expected.set_context("solo ctx\n");
+    expected.add_turn("q1", "answer 1"); // history 0: left out of the prompt
+    const auto built = expected.build_prompt("q2", 4096, 256, 0);
+    QVERIFY(built.has_value());
+    QCOMPARE(probe->prompt(1), built->prompt);
+
+    const std::lock_guard lock(probe->mutex);
+    const auto& params = probe->params.at(1);
+    QCOMPARE(params.max_tokens, 256U);
+    QCOMPARE(params.temperature, 0.5F);
+    QCOMPARE(params.top_p, 0.75F);
+    QVERIFY(params.stop_sequences == assistant::llama3_stop_sequences());
+}
+
+void ChatBridgeTests::contextSectionsBytesAndBudgetAreExposed()
+{
+    SettingsFixture fixture;
+    fixture.settings.setMaxAnswerTokens(1024);
+    auto probe = std::make_shared<Probe>();
+    ChatBridge bridge(make_engine(probe), QStringLiteral("fake"), &fixture.settings, 4096);
+    QVERIFY(bridge.contextSections().isEmpty());
+    QVERIFY(bridge.contextBytes().isNull()); // no context: unknown, not 0
+
+    QSignalSpy changed(&bridge, &ChatBridge::contextChanged);
+    bridge.setComparison(comparison(QStringLiteral("line"), QStringLiteral("A")));
+    const auto sections = bridge.contextSections();
+    QCOMPARE(sections.size(), 1);
+    const auto section = sections.at(0).toMap();
+    QCOMPARE(section.value(QStringLiteral("title")).toString(), QStringLiteral("Data"));
+    QCOMPARE(section.value(QStringLiteral("lines")).toStringList(),
+             (QStringList{QStringLiteral("DATA"), QStringLiteral("line")}));
+    // The fixed part of every prompt: the system instructions plus the context.
+    const auto system = assistant::system_instructions(assistant::ContextMode::Comparison, {});
+    QCOMPARE(bridge.contextBytes(),
+             QVariant(static_cast<int>(system.size() + std::string("\n\nCONTEXT\nline\n").size())));
+    // The prompt budget in bytes: (n_ctx - answer tokens) tokens back through the bytes / 2.5 + 10 % estimate.
+    QCOMPARE(bridge.contextBudgetBytes(), QVariant((4096 - 1024) * 25 / 11));
+    QVERIFY(changed.count() >= 1);
+
+    QSignalSpy budget(&bridge, &ChatBridge::contextBudgetChanged);
+    fixture.settings.setMaxAnswerTokens(512);
+    QCOMPARE(budget.count(), 1);
+    QCOMPARE(changed.count(), 1); // the comparison did not change
+    QCOMPARE(bridge.contextBudgetBytes(), QVariant((4096 - 512) * 25 / 11));
+
+    // No model loaded: no budget.
+    SettingsFixture other;
+    ChatBridge loading([](const gui::ModelRequest&) { return load_error(gui::LoadErrorKind::LoadFailed, "no"); },
+                       other.settings);
+    QVERIFY(loading.contextBudgetBytes().isNull());
+}
+
+// The assistant.context fit test assumes these limits.
+void ChatBridgeTests::limitsMatchTheFitTest()
+{
+    QCOMPARE(ChatBridge::max_question_bytes, std::size_t{1024});
+    QCOMPARE(gui::AppSettings::max_answer_tokens, 1024);
+    QCOMPARE(gui::AppSettings::contextTokenOptions(), (QList<int>{0, 4096}));
 }
 
 QTEST_GUILESS_MAIN(ChatBridgeTests)

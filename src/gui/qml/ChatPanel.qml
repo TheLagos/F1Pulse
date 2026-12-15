@@ -88,8 +88,8 @@ Rectangle {
             Qt.callLater(messageList.positionViewAtEnd)
         }
 
-        // The bridge cancels a running answer when the lap changes and drops its remaining output.
-        function onContextChanged() {
+        // The bridge clears the chat and drops a running answer when another comparison is selected.
+        function onChatCleared() {
             root.finishPending("", qsTr("Answer discarded: the lap changed."), false)
         }
     }

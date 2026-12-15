@@ -1,0 +1,57 @@
+SOURCE
+repository: TracingInsights/2024
+event: British Grand Prix
+session: Race
+revision: d1543a71370d9b617b627319f8ad80b2f85dfd5e
+
+LAP A
+driver: HAM | name: Lewis Hamilton | team: Mercedes | lap: 3
+lap time: 91.716 s
+sectors: 29.000 s, 37.000 s, 25.000 s
+flags: deleted no, pit-in yes, pit-out no
+clean timing: yes
+peak speed: 310.0 km/h
+weighted throttle: 71.500 %
+brake active fraction: 0.15700
+coverage: fraction 1.000, max interval 0.400 s, excluded intervals 0
+trace minus lap: 0.010 s
+files: session_laptimes.json, HAM/laptimes.json, HAM/3_tel.json
+
+LAP B
+driver: VER | name: Max Verstappen | team: Red Bull Racing | lap: 3
+lap time: 92.200 s
+sectors: 28.500 s, 37.200 s, unavailable
+flags: deleted unavailable, pit-in no, pit-out no
+clean timing: yes
+peak speed: unavailable
+weighted throttle: 69.250 %
+brake active fraction: 0.20000
+coverage: fraction 1.000, max interval 0.400 s, excluded intervals unavailable
+trace minus lap: 0.010 s
+files: session_laptimes.json, VER/laptimes.json, VER/3_tel.json
+
+DELTAS (A minus B)
+lap time: -0.484 s
+sector 1: +0.500 s
+sector 2: -0.200 s
+sector 3: unavailable
+peak speed: unavailable
+weighted throttle: +2.250 points
+brake active fraction: -0.04300
+Negative lap and sector deltas mean A was faster.
+
+DIAGNOSTICS A
+- SamplingGap time
+- SamplingGap time
+- SamplingGap time
+- SamplingGap time
+- SamplingGap time
+- SamplingGap time
+- SamplingGap time
+- SamplingGap time
+(+2 more omitted)
+DIAGNOSTICS B
+- MissingSector s3
+
+NOT IN DATA
+tyres, fuel, weather, setup, team radio, track position, gaps to other cars

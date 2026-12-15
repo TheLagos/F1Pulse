@@ -79,6 +79,15 @@
       }
     },
     {
+      "name": "linux-gcc-gui",
+      "displayName": "Linux GCC, CPU, Qt desktop app",
+      "inherits": "linux-gcc-cpu",
+      "cacheVariables": {
+        "F1_BUILD_GUI": "ON",
+        "CMAKE_PREFIX_PATH": "$env{F1_QT_DIR}"
+      }
+    },
+    {
       "name": "linux-gcc-vulkan",
       "displayName": "Linux GCC, Vulkan",
       "inherits": "linux-gcc-base",
@@ -106,6 +115,10 @@
     {
       "name": "linux-gcc-cpu",
       "configurePreset": "linux-gcc-cpu"
+    },
+    {
+      "name": "linux-gcc-gui",
+      "configurePreset": "linux-gcc-gui"
     },
     {
       "name": "linux-gcc-vulkan",
@@ -142,6 +155,11 @@
       "name": "linux-gcc-cpu",
       "inherits": "test-base",
       "configurePreset": "linux-gcc-cpu"
+    },
+    {
+      "name": "linux-gcc-gui",
+      "inherits": "test-base",
+      "configurePreset": "linux-gcc-gui"
     },
     {
       "name": "linux-gcc-vulkan",

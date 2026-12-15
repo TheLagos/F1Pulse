@@ -13,7 +13,7 @@ auto lap() -> Lap
 {
     return {{"Race", "2024-07-07T13:04:57.029000", 52},
             {"HAM", 3},
-            {90, {29, 36, 25}, FlagState::Absent, FlagState::Absent, FlagState::Absent},
+            {90, {29, 36, 25}, FlagState::Absent, FlagState::Absent, FlagState::Absent, {}},
             true,
             "session_laptimes.json",
             "HAM/laptimes.json",
@@ -28,7 +28,7 @@ auto trace(std::initializer_list<TelemetrySample> samples) -> TelemetryTrace
 
 auto sample(double time, double throttle, bool brake, double speed = 250, double distance = 0) -> TelemetrySample
 {
-    return {time, distance, speed, throttle, brake};
+    return {time, distance, speed, throttle, brake, {}, {}};
 }
 
 auto summarize(const TelemetryTrace& value) -> LapMetrics

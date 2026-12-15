@@ -60,6 +60,20 @@ brake fractions by 100 for percentages. The binary brake state supports
 occupancy estimates only. Avoid inferring brake pressure, exact track-position
 correspondence, or the cause of a sector-time difference from these results.
 
+Track position (`x`, `y` in each trace) and rainfall (`wR` in the shared
+timing table) are auxiliary. An absent column or an explicitly missing cell
+(`null`, `"None"`) leaves the value unknown without a diagnostic. A column that
+is present but not a matching array, or a cell that is not a usable value,
+also leaves it unknown and adds one `MalformedValue` warning per field: on the
+trace for `x`/`y`, and on the selected lap for `wR`. `Session::recorded_timing` and
+`lap_events` read the shared table only, so they never open a driver file. A
+broken `<DRIVER>/laptimes.json` fails `load_lap` for that driver alone; the
+session and the other drivers still load. `sector_boundaries` places S1 and
+S1+S2 on a trace by elapsed time, and `sample_gaps` lists the distance spans
+between kept samples that are at least 50 m apart.
+`track_outline` turns a reference lap into at most 400 positioned points
+ordered by distance, and `point_at` interpolates a position on that outline.
+
 ## Optional local smoke test
 
 Set `F1_TELEMETRY_RACE_ROOT` to the Race directory, then run the built

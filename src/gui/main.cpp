@@ -1,8 +1,8 @@
 #include "ai/LlamaEngine.hpp"
-#include "cli/Setup.hpp"
-#include "configurator/BackendInspector.hpp"
 #include "configurator/HardwareInspector.hpp"
+#include "gui/AppSettings.hpp"
 #include "gui/ChatBridge.hpp"
+#include "gui/ModelPreflight.hpp"
 #include "gui/TelemetryController.hpp"
 
 #include <QCoreApplication>
@@ -11,13 +11,13 @@
 #include <QIcon>
 #include <QQmlApplicationEngine>
 #include <QQuickStyle>
+#include <QSettings>
 #include <QStringList>
 #include <QVariant>
 
 #include <filesystem>
 #include <memory>
 #include <optional>
-#include <sstream>
 #include <string>
 #include <system_error>
 #include <utility>
@@ -29,7 +29,6 @@
 #endif
 
 namespace ai = f1_pulse::ai;
-namespace cli = f1_pulse::cli;
 namespace config = f1_pulse::config;
 namespace gui = f1_pulse::gui;
 
@@ -121,34 +120,19 @@ auto parse_arguments(const QStringList& arguments, const Defaults& defaults) -> 
     return parsed;
 }
 
-/// Runs the CLI setup pipeline without prompts (D8). Called on the bridge's loader thread.
-auto make_engine_loader(std::optional<std::filesystem::path> model, std::filesystem::path default_model)
-    -> gui::EngineLoader
+/// The GUI's own model setup (TASK-008 deviation 4), with the user's context and threads. Called on the bridge's
+/// loader thread.
+auto make_engine_loader() -> gui::EngineLoader
 {
-    return [model = std::move(model), default_model = std::move(default_model)]() -> gui::LoadResult
+    return [](const gui::ModelRequest& request) -> gui::LoadResult
     {
         auto engine = std::make_unique<ai::LlamaEngine>();
-        std::istringstream input;
-        std::ostringstream output;
-        std::ostringstream errors;
-        const auto status = cli::run_setup(
-            *engine, model, default_model, false,
-            [] { return cli::SetupResources{config::inspect_hardware(), config::inspect_backends()}; },
-            [] { return config::inspect_hardware().effective_available_ram; }, input, output, errors);
-        if (status != cli::StartupStatus::Ready)
+        const auto loaded = gui::load_model(*engine, request, gui::system_host_probe());
+        if (!loaded)
         {
-            auto text = errors.str();
-            if (text.empty())
-            {
-                text = "Model setup did not finish.";
-            }
-            while (!text.empty() && (text.back() == '\n' || text.back() == '\r'))
-            {
-                text.pop_back();
-            }
-            return std::unexpected(std::move(text));
+            return std::unexpected(loaded.error());
         }
-        return gui::LoadedEngine{std::move(engine), output.str()};
+        return gui::LoadedEngine{std::move(engine), gui::describe_configuration(*loaded), loaded->config.context_size};
     };
 }
 
@@ -168,11 +152,6 @@ void show_startup_error(const QString& text)
 #endif
 }
 
-auto model_display_name(const std::filesystem::path& model) -> QString
-{
-    const auto stem = model.stem().u8string();
-    return QString::fromUtf8(reinterpret_cast<const char*>(stem.data()), static_cast<qsizetype>(stem.size()));
-}
 } // namespace
 
 int main(int argc, char* argv[])
@@ -190,16 +169,27 @@ int main(int argc, char* argv[])
         show_startup_error(QString::fromLatin1(usage));
         return 1;
     }
-    const auto model = arguments->model.value_or(defaults.model);
-    qInfo().noquote() << "model:" << to_qstring(model);
+    // Settings outlive the bridge that reads them. INI in the user's configuration folder on every platform.
+    QSettings store(QSettings::IniFormat, QSettings::UserScope, QStringLiteral("F1Pulse"), QStringLiteral("F1Pulse"));
+    const auto cores = config::inspect_hardware().effective_logical_cores.value_or(0);
+    gui::AppSettings settings(store, {static_cast<int>(cores), to_qstring(defaults.model)});
+    if (arguments->model)
+    {
+        // A model named on the command line becomes the stored choice, absolute so a later start finds it.
+        std::error_code ignored;
+        const auto absolute = std::filesystem::absolute(*arguments->model, ignored);
+        settings.setModelPath(to_qstring(absolute.empty() ? *arguments->model : absolute));
+    }
+    qInfo().noquote() << "settings:" << store.fileName();
+    qInfo().noquote() << "model:" << settings.modelPath();
     qInfo().noquote() << "race:" << to_qstring(arguments->race);
 
-    gui::ChatBridge chat(make_engine_loader(arguments->model, defaults.model), model_display_name(model));
+    gui::ChatBridge chat(make_engine_loader(), settings);
     QObject::connect(&app, &QCoreApplication::aboutToQuit, &chat, [&chat] { chat.shutdown(); });
 
     gui::TelemetryController telemetry(arguments->race);
     QObject::connect(&app, &QCoreApplication::aboutToQuit, &telemetry, [&telemetry] { telemetry.shutdown(); });
-    QObject::connect(&telemetry, &gui::TelemetryController::comparisonChanged, &chat, &gui::ChatBridge::setContext);
+    QObject::connect(&telemetry, &gui::TelemetryController::comparisonChanged, &chat, &gui::ChatBridge::setComparison);
 
     // Startup diagnostics (stderr with QT_FORCE_STDERR_LOGGING=1, otherwise the debugger output).
     QObject::connect(&telemetry, &gui::TelemetryController::stateChanged, &telemetry,

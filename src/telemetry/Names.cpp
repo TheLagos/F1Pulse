@@ -86,6 +86,8 @@ auto to_string(DiagnosticCode code) -> std::string_view
         return "TraceDurationMismatch";
     case DiagnosticCode::FirstLapAnomaly:
         return "FirstLapAnomaly";
+    case DiagnosticCode::MalformedValue:
+        return "MalformedValue";
     }
     std::unreachable();
 }
