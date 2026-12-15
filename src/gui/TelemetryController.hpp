@@ -10,6 +10,7 @@
 #include <QThreadPool>
 #include <QVariant>
 #include <QVariantList>
+#include <QVariantMap>
 
 #include <array>
 #include <cstdint>
@@ -98,6 +99,8 @@ class TelemetryController final : public QObject
     Q_PROPERTY(bool bMissingTelemetry READ bMissingTelemetry NOTIFY viewChanged)
     /// [{code, reason}] for drivers whose files cannot be read (S03); they stay in `drivers` but cannot be selected.
     Q_PROPERTY(QVariantList unavailableDrivers READ unavailableDrivers NOTIFY raceChanged)
+    /// {code: surname} from the race's driver list; a driver without a surname has no entry (S03).
+    Q_PROPERTY(QVariantMap driverNames READ driverNames NOTIFY raceChanged)
     /// One row per lap of driver A: {lap, events: [{kind, driver|null}], delta|null, sign, warnings|null} (S04).
     /// warnings is a count (0 included), null only for a lap with no loaded view and no shared-table row for A.
     /// Every row has the same keys. Solo: no B delta, events or warnings on any row. B without a trace
@@ -156,6 +159,7 @@ class TelemetryController final : public QObject
     auto solo() const -> bool;
     auto bMissingTelemetry() const -> bool;
     auto unavailableDrivers() const -> QVariantList;
+    auto driverNames() const -> QVariantMap;
     auto lapRows() const -> QVariantList;
     auto sectorBar() const -> QVariant;
     auto gapSpans() const -> QVariant;
@@ -205,6 +209,7 @@ class TelemetryController final : public QObject
     QStringList m_drivers;
     QVariantList m_unavailable_drivers;
     QStringList m_unavailable_codes;
+    QVariantMap m_driver_names;
     QVariantList m_laps;
     QString m_driver_a;
     QString m_driver_b;

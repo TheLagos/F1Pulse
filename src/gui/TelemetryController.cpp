@@ -573,6 +573,11 @@ auto TelemetryController::bMissingTelemetry() const -> bool
     return m_view && m_view->b_missing_telemetry;
 }
 
+auto TelemetryController::driverNames() const -> QVariantMap
+{
+    return m_driver_names;
+}
+
 auto TelemetryController::unavailableDrivers() const -> QVariantList
 {
     return m_unavailable_drivers;
@@ -778,6 +783,10 @@ void TelemetryController::onRaceLoaded(const RaceOutcome& result)
         if (!m_session->lap_numbers(code).empty())
         {
             drivers << to_qstring(code);
+        }
+        if (driver.last_name && !driver.last_name->empty())
+        {
+            m_driver_names.insert(to_qstring(code), to_qstring(*driver.last_name));
         }
     }
     m_drivers = std::move(drivers);

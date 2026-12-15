@@ -121,6 +121,7 @@ class TelemetryControllerTests final : public QObject
     void driverBWithoutTraceLooksSolo();
     void trackOutlineAndPositionsAreNormalised();
     void unavailableDriverIsListedWithItsReason();
+    void driverNamesComeFromTheDriverList();
 };
 
 void TelemetryControllerTests::loadsRaceAndShowsDefaultComparison()
@@ -664,6 +665,22 @@ void TelemetryControllerTests::unavailableDriverIsListedWithItsReason()
     QVERIFY(controller.solo());
     controller.select(QStringLiteral("VER"), QString(), 3);
     QCOMPARE(controller.driverA(), QStringLiteral("HAM"));
+}
+
+void TelemetryControllerTests::driverNamesComeFromTheDriverList()
+{
+    RaceDir race;
+    TelemetryController controller(race.root());
+    QVERIFY(controller.driverNames().isEmpty()); // nothing before the race loads
+    QSignalSpy race_changed(&controller, &TelemetryController::raceChanged);
+    QTRY_COMPARE(controller.state(), State::Ready);
+    QVERIFY(race_changed.count() >= 1);
+
+    // HAM has a surname in drivers.json; VER has none, so it has no entry (the list shows the code alone).
+    const auto names = controller.driverNames();
+    QCOMPARE(names.value(QStringLiteral("HAM")).toString(), QStringLiteral("Hamilton"));
+    QVERIFY(!names.contains(QStringLiteral("VER")));
+    QCOMPARE(names.size(), 1);
 }
 
 QTEST_GUILESS_MAIN(TelemetryControllerTests)
