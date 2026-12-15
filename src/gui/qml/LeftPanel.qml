@@ -731,29 +731,67 @@ Rectangle {
     }
 
     component Tag: Rectangle {
+        id: tag
+
         property alias text: tagText.text
         property color tint: Theme.textSecondary
+        property bool chequered: false // FINISH: a small chequered mark before the text
 
-        implicitWidth: tagText.implicitWidth + 2 * Theme.space4
+        implicitWidth: tagRow.implicitWidth + 2 * Theme.space4
         implicitHeight: 18
         radius: 4
         color: Theme.withAlpha(tint, 0.12)
 
-        Label {
-            id: tagText
+        Row {
+            id: tagRow
             anchors.centerIn: parent
-            color: parent.tint
-            font.pixelSize: 10
-            font.weight: Theme.weightSemiBold
-            font.features: { "tnum": 1 }
+            spacing: 3
+
+            Grid { // 3 x 3 chequered flag, 2 px squares
+                visible: tag.chequered
+                anchors.verticalCenter: parent.verticalCenter
+                columns: 3
+
+                Repeater {
+                    model: 9
+                    Rectangle {
+                        required property int index
+                        width: 2
+                        height: 2
+                        color: index % 2 === 0 ? tag.tint : "transparent"
+                    }
+                }
+            }
+            Label {
+                id: tagText
+                color: tag.tint
+                font.pixelSize: 10
+                font.weight: Theme.weightSemiBold
+                font.features: { "tnum": 1 }
+            }
         }
+    }
+
+    // One event chip's text and colour: race-wide events by kind, pit events in their driver's colour.
+    readonly property var eventLabels: ({ Start: "START", Finish: "FINISH", Rain: "RAIN", PitIn: "PIT IN",
+                                          PitOut: "PIT OUT" })
+    function eventText(event) {
+        const label = eventLabels[event.kind] ?? event.kind
+        return event.driver === null || event.driver === undefined ? label : event.driver + " " + label
+    }
+    function eventTint(event) {
+        if (event.driver !== null && event.driver !== undefined)
+            return event.driver === telemetry.driverA ? Theme.driverA : Theme.driverB
+        return event.kind === "Start" ? Theme.eventStart : event.kind === "Rain" ? Theme.eventRain
+             : event.kind === "Finish" ? Theme.eventFinish : Theme.textSecondary
     }
 
     component LapRow: RowLayout {
         id: lapRow
 
         property var row: ({})
-        readonly property var labels: ({ Start: "START", PitIn: "PIT IN", PitOut: "PIT OUT", Rain: "RAIN" })
+        readonly property var events: row.events ?? []
+        readonly property int maxChips: 2 // then one "+N" chip; the tooltip lists them all
 
         spacing: Theme.space8
 
@@ -766,27 +804,36 @@ Rectangle {
             font.weight: lapRow.row.selected ? Theme.weightBold : Theme.weightRegular
             font.features: { "tnum": 1 }
         }
-        Flow {
+        Row { // one line of chips, vertically centred in the fixed-height row
             Layout.fillWidth: true
+            Layout.alignment: Qt.AlignVCenter
             spacing: Theme.space4
             clip: true
 
             Repeater {
-                model: lapRow.row.events ?? []
+                model: lapRow.events.slice(0, lapRow.maxChips)
 
                 Tag {
                     required property var modelData
-                    readonly property bool raceWide: modelData.driver === null || modelData.driver === undefined
-                    text: (raceWide ? "ALL " : modelData.driver + " ") + (lapRow.labels[modelData.kind] ?? modelData.kind)
-                    tint: raceWide ? Theme.textSecondary
-                        : modelData.driver === root.telemetry.driverA ? Theme.driverA : Theme.driverB
+                    text: root.eventText(modelData)
+                    tint: root.eventTint(modelData)
+                    chequered: modelData.kind === "Finish"
                 }
+            }
+            Tag {
+                visible: lapRow.events.length > lapRow.maxChips
+                text: "+" + (lapRow.events.length - lapRow.maxChips)
             }
             Tag {
                 visible: (lapRow.row.warnings ?? 0) > 0
                 text: "⚠ " + lapRow.row.warnings
                 tint: Theme.warning
             }
+
+            HoverHandler { id: eventsHover }
+            ToolTip.visible: eventsHover.hovered && lapRow.events.length > lapRow.maxChips
+            ToolTip.delay: 300
+            ToolTip.text: lapRow.events.map(event => root.eventText(event)).join("\n")
         }
         ValueText {
             visible: lapPopup.pair

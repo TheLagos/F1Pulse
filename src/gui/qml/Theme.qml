@@ -21,6 +21,10 @@ QtObject {
     readonly property color warning: "#D29922"       // data warnings, model loading
     readonly property color trackLine: "#C9D1D9"     // circuit outline (STATES S07)
     readonly property color trackDim: "#3A404B"      // circuit sectors outside the focused one (STATES S07)
+    // Lap-list event chips: race-wide events only. Pit chips use the driver colour.
+    readonly property color eventStart: "#A3E635"    // START: lime, apart from deltaGain's green
+    readonly property color eventRain: "#3B82F6"     // RAIN: blue, apart from driverA's teal
+    readonly property color eventFinish: "#F5F7FA"   // FINISH: neutral white with a chequered mark; never red
 
     readonly property color cursor: withAlpha(textPrimary, 0.40)      // chart cursor line
     readonly property color focusDim: withAlpha(window, 0.60)        // chart area outside the focused sector
