@@ -1,6 +1,5 @@
 import QtQuick
 import QtQuick.Controls
-import QtQuick.Controls.Material
 import QtQuick.Layouts
 
 ApplicationWindow {
@@ -9,16 +8,34 @@ ApplicationWindow {
     required property ChatBridge chat // set by main.cpp
     required property TelemetryController telemetry // set by main.cpp
 
-    width: 1280
-    height: 800
-    minimumWidth: 1024
-    minimumHeight: 640
+    width: Theme.windowWidth
+    height: Theme.windowHeight
+    minimumWidth: Theme.windowMinWidth
+    minimumHeight: Theme.windowMinHeight
     visible: true
     title: qsTr("F1Pulse")
     color: Theme.window
 
-    Material.theme: Material.Dark
-    Material.accent: Theme.driverA
+    // Basic style: controls take their colours from this palette, popups and tooltips included.
+    palette.window: Theme.panel
+    palette.windowText: Theme.textPrimary
+    palette.base: Theme.raised
+    palette.alternateBase: Theme.hover
+    palette.text: Theme.textPrimary
+    palette.button: Theme.raised
+    palette.buttonText: Theme.textPrimary
+    palette.brightText: Theme.textPrimary
+    palette.highlight: Theme.hover
+    palette.highlightedText: Theme.textPrimary
+    palette.light: Theme.hover
+    palette.midlight: Theme.hover
+    palette.mid: Theme.divider
+    palette.dark: Theme.divider
+    palette.shadow: Theme.window
+    palette.toolTipBase: Theme.hover
+    palette.toolTipText: Theme.textPrimary
+    palette.placeholderText: Theme.textSecondary
+    font.pixelSize: Theme.fontBody
 
     RowLayout {
         anchors.fill: parent
@@ -61,18 +78,6 @@ ApplicationWindow {
         padding: 0
 
         background: Item {
-            // Soft shadow along the left edge, outside the panel.
-            Rectangle {
-                anchors.right: parent.left
-                width: 12
-                height: parent.height
-                gradient: Gradient {
-                    orientation: Gradient.Horizontal
-                    GradientStop { position: 0.0; color: "transparent" }
-                    GradientStop { position: 1.0; color: Theme.shadow }
-                }
-            }
-
             Rectangle {
                 anchors.fill: parent
                 color: Qt.rgba(Theme.panel.r, Theme.panel.g, Theme.panel.b, 0.95)

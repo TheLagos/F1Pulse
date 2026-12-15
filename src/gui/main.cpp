@@ -7,6 +7,8 @@
 
 #include <QCoreApplication>
 #include <QDebug>
+#include <QFont>
+#include <QFontDatabase>
 #include <QGuiApplication>
 #include <QIcon>
 #include <QQmlApplicationEngine>
@@ -142,6 +144,24 @@ auto to_qstring(const std::filesystem::path& path) -> QString
     return QString::fromUtf8(reinterpret_cast<const char*>(text.data()), static_cast<qsizetype>(text.size()));
 }
 
+/// Makes the bundled Inter the application font. If it cannot be loaded, Qt keeps the system font and the reason is
+/// only logged (E18).
+void use_bundled_font()
+{
+    const int id = QFontDatabase::addApplicationFont(QStringLiteral(":/fonts/InterVariable.ttf"));
+    const auto families = id < 0 ? QStringList{} : QFontDatabase::applicationFontFamilies(id);
+    if (families.isEmpty())
+    {
+        qWarning().noquote() << "font: the bundled Inter could not be loaded; using the system font";
+        return;
+    }
+    constexpr int body_pixels = 13; // Theme.fontBody
+    QFont font(families.first());
+    font.setPixelSize(body_pixels);
+    QGuiApplication::setFont(font);
+    qInfo().noquote() << "font:" << families.first();
+}
+
 /// A Windows GUI process has no console: errors before the window exists go to a message box.
 void show_startup_error(const QString& text)
 {
@@ -160,7 +180,9 @@ int main(int argc, char* argv[])
     QGuiApplication app(argc, argv);
     QCoreApplication::setApplicationName(QStringLiteral("F1Pulse"));
     QGuiApplication::setWindowIcon(QIcon(QStringLiteral(":/assets/app_icon_1024.png")));
-    QQuickStyle::setStyle(QStringLiteral("Material"));
+    // Basic: every control is styled from Theme.qml; Material's own accent and ripple would fight the tokens.
+    QQuickStyle::setStyle(QStringLiteral("Basic"));
+    use_bundled_font();
 
     const auto defaults = resolve_defaults();
     const auto arguments = parse_arguments(QCoreApplication::arguments(), defaults);

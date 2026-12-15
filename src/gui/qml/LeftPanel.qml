@@ -1,6 +1,5 @@
 import QtQuick
 import QtQuick.Controls
-import QtQuick.Controls.Material
 import QtQuick.Layouts
 
 // Chat toggle, selectors, per-driver timing cards with gaps, telemetry summary and data warnings (TASK-007 §4.2).
@@ -115,7 +114,7 @@ Rectangle {
         Layout.fillWidth: true
         implicitHeight: cardContent.implicitHeight + 12
         radius: 6
-        color: Theme.userBubble
+        color: Theme.raised
 
         ColumnLayout {
             id: cardContent
@@ -226,7 +225,7 @@ Rectangle {
                     Label {
                         text: chatToggle.text
                         font: chatToggle.font
-                        color: chatToggle.highlighted ? chatToggle.Material.accentColor : chatToggle.Material.foreground
+                        color: chatToggle.highlighted ? Theme.driverA : Theme.textPrimary
                     }
                 }
             }
@@ -370,16 +369,15 @@ Rectangle {
             Layout.preferredWidth: badgeText.implicitWidth + 16
             Layout.preferredHeight: badgeText.implicitHeight + 8
             radius: 4
-            readonly property color amber: Material.color(Material.Amber)
-            color: Qt.rgba(amber.r, amber.g, amber.b, 0.15)
-            border.color: Material.color(Material.Amber)
+            color: Theme.warningFill
+            border.color: Theme.warningOutline
 
             Label {
                 id: badgeText
                 anchors.centerIn: parent
                 text: root.telemetry.warnings.length === 1 ? qsTr("⚠ 1 data warning")
                                                            : qsTr("⚠ %1 data warnings").arg(root.telemetry.warnings.length)
-                color: Material.color(Material.Amber)
+                color: Theme.warning
                 font.pixelSize: 12
                 font.features: { "tnum": 1 }
             }

@@ -19,6 +19,8 @@ if(WIN32)
 endif()
 # Window and taskbar icon, set with QGuiApplication::setWindowIcon from :/assets/app_icon_1024.png.
 qt_add_resources(f1_pulse_gui "app_icon" PREFIX "/" FILES assets/app_icon_1024.png)
+# Inter (SIL OFL 1.1, Cyrillic included) with its licence, loaded by main.cpp as the application font.
+qt_add_resources(f1_pulse_gui "fonts" PREFIX "/" FILES fonts/InterVariable.ttf fonts/OFL.txt)
 
 set(f1_gui_qml_files qml/Main.qml qml/Theme.qml qml/LeftPanel.qml qml/ChartsPanel.qml qml/ChatPanel.qml)
 set_source_files_properties(qml/Theme.qml PROPERTIES QT_QML_SINGLETON_TYPE TRUE)

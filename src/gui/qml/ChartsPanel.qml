@@ -26,7 +26,7 @@ Item {
         textColor: Theme.textPrimary
         secondaryTextColor: Theme.textSecondary
         cursorColor: Theme.cursor
-        badgeColor: Theme.userBubble
+        badgeColor: Theme.raised
 
         MouseArea {
             anchors.fill: parent

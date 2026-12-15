@@ -165,7 +165,7 @@ Rectangle {
                     Layout.fillWidth: true
                     implicitHeight: questionText.implicitHeight + 16
                     radius: 6
-                    color: Theme.userBubble
+                    color: Theme.raised
 
                     TextEdit {
                         id: questionText
