@@ -14,8 +14,9 @@ class QPainter;
 namespace f1_pulse::gui
 {
 /// The circuit drawn from driver A's positions (STATES S07, S07B within D4): the outline in the controller's unit
-/// frame (y already points down), a tick at each sector boundary, S1-S3 chips pushed outward from the track, a
-/// start/finish mark, the focused sector highlighted, and each driver's dot where that car was at the chart cursor.
+/// frame (y already points down), a tick at each sector boundary, S1-S3 chips placed clear of the track, a
+/// start/finish mark, the focused sector highlighted, and each driver's dot where that car was at the chart cursor
+/// (one split dot when the cars are within 8 px).
 /// Passive: it takes no input. Every coordinate is fitted to the item here; QML passes the controller's values.
 class TrackMap : public QQuickPaintedItem
 {

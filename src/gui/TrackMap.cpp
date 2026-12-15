@@ -1,5 +1,7 @@
 #include "gui/TrackMap.hpp"
 
+#include "gui/ChartGeometry.hpp"
+
 #include <QFont>
 #include <QFontMetricsF>
 #include <QGuiApplication>
@@ -7,6 +9,7 @@
 #include <QPolygonF>
 
 #include <algorithm>
+#include <array>
 #include <cmath>
 #include <limits>
 
@@ -15,7 +18,8 @@ namespace f1_pulse::gui
 namespace
 {
 constexpr double margin = 30.0;      // room for the chips around the fitted track
-constexpr double chip_offset = 22.0; // chips sit this far from the track, away from its centre (S07)
+constexpr double chip_clearance = 4.0; // a chip keeps this far from every part of the track and other chips
+constexpr double merge_within = 8.0;   // A and B dots this close draw as one dot split in half
 constexpr double line_width = 3.0;
 constexpr double focus_width = 4.0;
 constexpr double tick_half = 6.0;
@@ -227,7 +231,8 @@ void TrackMap::paint(QPainter* painter)
     const auto second = toItem(m_outline[1]);
     perpendicular(first, std::atan2(second.y() - first.y(), second.x() - first.x()), m_focus_color, 3.0);
 
-    // S1-S3 chips at the middle of each sector, pushed outward from the track's centre so they never sit on it.
+    // S1-S3 chips off the middle of each sector by length, on the outward side, clear of the whole track and of
+    // each other (place_sector_labels); nothing here is tuned per circuit.
     if (sectors)
     {
         QFont font = QGuiApplication::font();
@@ -235,24 +240,27 @@ void TrackMap::paint(QPainter* painter)
         font.setWeight(QFont::DemiBold);
         painter->setFont(font);
         const QFontMetricsF metrics(font);
-        const QPointF centre = toItem(QPointF(0.5, 0.5));
+        std::vector<Point> track;
+        track.reserve(m_outline.size());
+        for (const auto& point : m_outline)
+        {
+            const auto at = toItem(point);
+            track.push_back({at.x(), at.y()});
+        }
+        const std::array<std::size_t, 3> begins{0, m_splits[0], m_splits[1]};
+        std::array<Size, 3> sizes{};
         for (int sector = 0; sector < 3; ++sector)
         {
-            const auto points = sectorPoints(sector);
-            if (points.empty())
-            {
-                continue;
-            }
-            const QPointF middle = points[points.size() / 2];
-            QPointF away = middle - centre;
-            const double length = std::hypot(away.x(), away.y());
-            away = length > 0.0 ? away / length : QPointF(0.0, -1.0);
             const QString label = QStringLiteral("S%1").arg(sector + 1);
-            const QSizeF size(metrics.horizontalAdvance(label) + 10.0, metrics.height() + 2.0);
-            QPointF at = middle + away * chip_offset;
-            at.setX(std::clamp(at.x(), size.width() / 2.0, width() - size.width() / 2.0));
-            at.setY(std::clamp(at.y(), size.height() / 2.0, height() - size.height() / 2.0));
-            const QRectF chip(at - QPointF(size.width() / 2.0, size.height() / 2.0), size);
+            sizes[static_cast<std::size_t>(sector)] = {metrics.horizontalAdvance(label) + 10.0, metrics.height() + 2.0};
+        }
+        const auto centres = place_sector_labels(track, begins, sizes, {width(), height()}, chip_clearance);
+        for (int sector = 0; sector < 3 && static_cast<std::size_t>(sector) < centres.size(); ++sector)
+        {
+            const QString label = QStringLiteral("S%1").arg(sector + 1);
+            const auto& size = sizes[static_cast<std::size_t>(sector)];
+            const auto& at = centres[static_cast<std::size_t>(sector)];
+            const QRectF chip(at.x - size.width / 2.0, at.y - size.height / 2.0, size.width, size.height);
             const bool inverted = focused && sector == m_focused_sector;
             painter->setPen(Qt::NoPen);
             painter->setBrush(inverted ? m_focus_color : m_chip_color);
@@ -263,14 +271,34 @@ void TrackMap::paint(QPainter* painter)
         painter->setBrush(Qt::NoBrush);
     }
 
-    // Where each car was at the chart cursor: B first, so A stays on top.
+    // Where each car was at the chart cursor: B first, so A stays on top. Two cars within 8 px share one dot at
+    // their midpoint, A's colour on the left half and B's on the right.
+    QPen ring(m_background_color);
+    ring.setWidthF(1.5);
+    if (m_dot_a && m_dot_b)
+    {
+        const auto a = toItem(*m_dot_a);
+        const auto b = toItem(*m_dot_b);
+        if (dots_merge({a.x(), a.y()}, {b.x(), b.y()}, merge_within))
+        {
+            const QPointF middle = (a + b) / 2.0;
+            const QRectF box(middle.x() - dot_radius, middle.y() - dot_radius, 2.0 * dot_radius, 2.0 * dot_radius);
+            painter->setPen(Qt::NoPen);
+            painter->setBrush(m_color_a);
+            painter->drawPie(box, 90 * 16, 180 * 16); // left half
+            painter->setBrush(m_color_b);
+            painter->drawPie(box, -90 * 16, 180 * 16); // right half
+            painter->setPen(ring);
+            painter->setBrush(Qt::NoBrush);
+            painter->drawEllipse(box);
+            return;
+        }
+    }
     for (const auto& [dot, color] : {std::pair{m_dot_b, m_color_b}, std::pair{m_dot_a, m_color_a}})
     {
         if (dot)
         {
-            QPen pen(m_background_color);
-            pen.setWidthF(1.5);
-            painter->setPen(pen);
+            painter->setPen(ring);
             painter->setBrush(color);
             painter->drawEllipse(toItem(*dot), dot_radius, dot_radius);
         }

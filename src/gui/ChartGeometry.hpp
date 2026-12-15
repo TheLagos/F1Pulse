@@ -1,5 +1,7 @@
 #pragma once
 
+#include <cstddef>
+#include <optional>
 #include <span>
 #include <vector>
 
@@ -18,4 +20,42 @@ struct Interval
 /// the next one, as telemetry::Lookup::Step does; a run that is still on at the last sample ends there, so a blip on
 /// the last sample is a zero-width stretch. Only the common prefix of `distance_m` and `value` is read; no smoothing.
 auto brake_intervals(std::span<const double> distance_m, std::span<const double> value) -> std::vector<Interval>;
+
+/// A point or direction in item pixels, y down.
+struct Point
+{
+    double x{};
+    double y{};
+
+    auto operator==(const Point&) const -> bool = default;
+};
+
+struct Size
+{
+    double width{};
+    double height{};
+};
+
+/// The point half way along `path` by length, and the unit direction of travel there.
+struct ArcPoint
+{
+    Point at;
+    Point tangent;
+};
+
+/// nullopt for a path with fewer than two points or no length.
+auto arc_midpoint(std::span<const Point> path) -> std::optional<ArcPoint>;
+
+/// Centres for the S1-S3 chips on the circuit map (item 8), with no per-circuit tuning. `track` is the closed lap in
+/// item pixels; sector i runs from index `sector_begin[i]` to the next sector's first index (the last one to the end
+/// of the lap). Each label is anchored at its sector's arc-length midpoint. Candidates sit along the outward normal
+/// at several distances, with small shifts along the track. A candidate is rejected if its box comes closer than
+/// `clearance` to any part of the track, other sectors included, or to a label already placed, or leaves `bounds`.
+/// The nearest remaining candidate to the anchor wins. When none remains, the candidate farthest from the track is
+/// used. Returns one centre per sector, or none without sectors.
+auto place_sector_labels(std::span<const Point> track, std::span<const std::size_t> sector_begin,
+                         std::span<const Size> sizes, Size bounds, double clearance) -> std::vector<Point>;
+
+/// Whether two driver dots are close enough (`within` px) to draw as one split dot (item 6).
+auto dots_merge(Point a, Point b, double within) -> bool;
 } // namespace f1_pulse::gui
