@@ -552,8 +552,12 @@ auto TelemetryController::errorText() const -> QString
 
 auto TelemetryController::sourceLine() const -> QString
 {
-    const auto revision = std::string_view(telemetry::RaceSource::declared_revision).substr(0, 7);
-    return to_qstring(std::format("{} · {}", race_title, revision));
+    return to_qstring(race_title) + QStringLiteral(" · ") + dataRevision();
+}
+
+auto TelemetryController::dataRevision() const -> QString
+{
+    return to_qstring(std::string_view(telemetry::RaceSource::declared_revision).substr(0, 7));
 }
 
 auto TelemetryController::raceTitle() const -> QString

@@ -460,6 +460,16 @@ auto AppSettings::answerSettings() const -> AnswerSettings
     return settings;
 }
 
+auto AppSettings::appVersion() const -> QString
+{
+    return m_environment.app_version;
+}
+
+auto AppSettings::backend() const -> QString
+{
+    return m_environment.backend;
+}
+
 auto AppSettings::modelSettings() const -> ModelSettings
 {
     const auto to_path = [](const QString& text) { return std::filesystem::path(text.toStdU16String()); };

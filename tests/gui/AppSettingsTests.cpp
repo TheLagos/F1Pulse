@@ -62,6 +62,18 @@ class AppSettingsTests final : public QObject
         QFile::remove(settings_file());
     }
 
+    // S14 footer: the build's version and backend, as main.cpp passes them.
+    void the_footer_values_come_from_the_environment()
+    {
+        const auto backing = store();
+        AppSettings::Environment environment{detected_cores, default_model()};
+        environment.app_version = QStringLiteral("v0.2");
+        environment.backend = QStringLiteral("CPU");
+        AppSettings settings(*backing, environment);
+        QCOMPARE(settings.appVersion(), QStringLiteral("v0.2"));
+        QCOMPARE(settings.backend(), QStringLiteral("CPU"));
+    }
+
     // Item 11: a stored relative path never depends on the working directory.
     void a_relative_model_path_resolves_from_the_search_folders()
     {

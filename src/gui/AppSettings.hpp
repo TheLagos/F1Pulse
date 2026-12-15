@@ -60,6 +60,9 @@ class AppSettings final : public QObject
     Q_PROPERTY(int maxCpuThreads READ maxCpuThreads CONSTANT)
     /// True while the model settings differ from the ones the last load used.
     Q_PROPERTY(bool pendingModelChange READ pendingModelChange NOTIFY pendingModelChangeChanged)
+    /// The settings footer (S14): the build's version and llama.cpp backend.
+    Q_PROPERTY(QString appVersion READ appVersion CONSTANT)
+    Q_PROPERTY(QString backend READ backend CONSTANT)
 
   public:
     enum class AnswerLanguage
@@ -83,6 +86,8 @@ class AppSettings final : public QObject
         int detected_cores{};       // 0 when unknown: only automatic threads are valid then
         QString default_model_path; // used when no model path is stored
         QStringList model_search_dirs{}; // where a relative model path resolves, in order (resolve_model_path)
+        QString app_version{};           // the settings footer (S14), e.g. "v0.2"
+        QString backend{};               // the llama.cpp backend this build uses, e.g. "CPU"
     };
 
     static constexpr int min_answer_tokens = 128;
@@ -104,6 +109,8 @@ class AppSettings final : public QObject
     auto detectedCores() const -> int;
     auto maxCpuThreads() const -> int;
     auto pendingModelChange() const -> bool;
+    auto appVersion() const -> QString;
+    auto backend() const -> QString;
 
     void setAnswerLanguage(AnswerLanguage language);
     void setDetail(Detail detail);

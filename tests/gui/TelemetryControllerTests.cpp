@@ -126,6 +126,7 @@ class TelemetryControllerTests final : public QObject
     void lapDistanceIsNullWhenNoSeriesHasSamples();
     void finalLapCarriesAFinishEvent();
     void warningGroupsAreReadableAndByDriver();
+    void dataRevisionIsTheShortDeclaredSha();
 };
 
 void TelemetryControllerTests::loadsRaceAndShowsDefaultComparison()
@@ -809,6 +810,14 @@ void TelemetryControllerTests::warningGroupsAreReadableAndByDriver()
         QCOMPARE(missing.last().second,
                  QStringList{QStringLiteral("No telemetry on lap 4. Showing HAM only. Pick another lap to compare.")});
     }
+}
+
+// S14 footer: the data revision moved here from the left panel's source line (UI-SPEC §3).
+void TelemetryControllerTests::dataRevisionIsTheShortDeclaredSha()
+{
+    RaceDir race;
+    TelemetryController controller(race.root());
+    QCOMPARE(controller.dataRevision(), QStringLiteral("d1543a7"));
 }
 
 QTEST_GUILESS_MAIN(TelemetryControllerTests)

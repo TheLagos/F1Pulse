@@ -1,5 +1,6 @@
 #pragma once
 
+#include "gui/AppSettings.hpp"
 #include "gui/ChatBridge.hpp"
 #include "gui/ChatMessageModel.hpp"
 #include "gui/TelemetryController.hpp"
@@ -11,6 +12,14 @@
 // type its properties and use their enums. main.cpp creates the only instances.
 namespace f1_pulse::gui
 {
+struct AppSettingsForeign
+{
+    Q_GADGET
+    QML_FOREIGN(f1_pulse::gui::AppSettings)
+    QML_NAMED_ELEMENT(AppSettings)
+    QML_UNCREATABLE("Created by main.cpp")
+};
+
 struct ChatBridgeForeign
 {
     Q_GADGET

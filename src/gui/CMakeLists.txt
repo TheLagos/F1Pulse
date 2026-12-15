@@ -53,6 +53,8 @@ target_compile_features(f1_pulse_gui PRIVATE cxx_std_23)
 target_link_libraries(f1_pulse_gui PRIVATE
     Qt6::Quick Qt6::QuickControls2 Qt6::Svg f1_gui_core f1::ai f1::config f1_warnings)
 target_compile_definitions(f1_pulse_gui PRIVATE
+    F1_APP_VERSION="v0.2" # the settings footer and the brand pill
+    F1_GPU_BACKEND_NAME="${F1_GPU_BACKEND}" # llama.cpp backend of this build, shown in the settings footer
     F1_DEFAULT_MODEL_DIR="${PROJECT_SOURCE_DIR}/model"
     F1_DEFAULT_RACE_DIR="${PROJECT_SOURCE_DIR}/data/raw/tracinginsights/2024/British Grand Prix/Race")
 

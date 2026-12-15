@@ -198,7 +198,8 @@ int main(int argc, char* argv[])
     // Settings outlive the bridge that reads them. INI in the user's configuration folder on every platform.
     QSettings store(QSettings::IniFormat, QSettings::UserScope, QStringLiteral("F1Pulse"), QStringLiteral("F1Pulse"));
     const auto cores = config::inspect_hardware().effective_logical_cores.value_or(0);
-    gui::AppSettings settings(store, {static_cast<int>(cores), to_qstring(defaults.model), defaults.model_search_dirs});
+    gui::AppSettings settings(store, {static_cast<int>(cores), to_qstring(defaults.model), defaults.model_search_dirs,
+                                      QStringLiteral(F1_APP_VERSION), QStringLiteral(F1_GPU_BACKEND_NAME)});
     if (arguments->model)
     {
         // A model named on the command line becomes the stored choice, absolute so a later start finds it.
@@ -231,7 +232,8 @@ int main(int argc, char* argv[])
 
     QQmlApplicationEngine engine;
     engine.setInitialProperties({{QStringLiteral("chat"), QVariant::fromValue(&chat)},
-                                 {QStringLiteral("telemetry"), QVariant::fromValue(&telemetry)}});
+                                 {QStringLiteral("telemetry"), QVariant::fromValue(&telemetry)},
+                                 {QStringLiteral("settings"), QVariant::fromValue(&settings)}});
     QObject::connect(
         &engine, &QQmlApplicationEngine::objectCreationFailed, &app,
         []

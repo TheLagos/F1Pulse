@@ -7,6 +7,7 @@ ApplicationWindow {
 
     required property ChatBridge chat // set by main.cpp
     required property TelemetryController telemetry // set by main.cpp
+    required property AppSettings settings // set by main.cpp
 
     width: Theme.windowWidth
     height: Theme.windowHeight
