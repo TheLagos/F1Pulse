@@ -11,6 +11,8 @@ Item {
 
     // Lap distance in metres under the last hover, -1 before the first one. It stays when the pointer leaves (S06).
     property real cursorDistance: -1
+    // Whether the pointer is over a chart: gap band labels show only then (the cursor itself stays, S06).
+    property bool pointerOver: false
     // The focused sector (0-2), -1 for none. Click a segment to focus it, click it again or press Esc to clear.
     property int focusedSector: -1
 
@@ -71,6 +73,7 @@ Item {
                 sectorBar: root.telemetry.sectorBar
                 focusedSector: root.focusedSector
                 gapSpans: root.telemetry.gapSpans
+                gapHoverDistance: root.pointerOver ? root.cursorDistance : -1
                 axisHeight: root.axisHeight
                 colorA: Theme.driverA
                 colorB: Theme.driverB
@@ -94,6 +97,7 @@ Item {
                     anchors.fill: parent
                     hoverEnabled: true
                     acceptedButtons: Qt.LeftButton
+                    onContainsMouseChanged: root.pointerOver = containsMouse
                     onPositionChanged: mouse => {
                         const distance = chart.distanceAt(mouse.x)
                         if (distance >= 0)

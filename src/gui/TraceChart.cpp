@@ -402,7 +402,8 @@ void TraceChart::paintBoundaries(QPainter* painter, const QRectF& plot) const
 
 void TraceChart::paintGapBands(QPainter* painter, const QRectF& plot) const
 {
-    // S05: a faint warning band where samples are at least 50 m apart, outlined like the warnings badge.
+    // S05: a faint warning band where samples are at least 50 m apart, outlined like the warnings badge. Its label
+    // shows only while the pointer is over the band.
     painter->setFont(chart_font(small_pixels));
     const QFontMetricsF metrics(painter->font());
     const auto paint_spans = [&](const std::vector<Interval>& spans, const QString& driver, bool shown)
@@ -411,14 +412,16 @@ void TraceChart::paintGapBands(QPainter* painter, const QRectF& plot) const
         {
             return;
         }
-        for (const auto& span : spans)
+        const auto hovered = interval_at(spans, m_gap_hover_distance);
+        for (std::size_t index = 0; index < spans.size(); ++index)
         {
+            const auto& span = spans[index];
             const QRectF band(QPointF(xOf(plot, span.start_m), plot.top()),
                               QPointF(xOf(plot, span.end_m), plot.bottom()));
             painter->setPen(QPen(m_warning_outline_color, 1.0));
             painter->setBrush(m_warning_fill_color);
             painter->drawRect(band);
-            if (m_show_gap_labels)
+            if (m_show_gap_labels && hovered == index)
             {
                 const QString label = QStringLiteral("%1 %2 · line bridged").arg(driver, km_range(span));
                 const double label_width = metrics.horizontalAdvance(label) + 8.0;

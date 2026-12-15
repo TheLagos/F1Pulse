@@ -21,6 +21,10 @@ struct Interval
 /// the last sample is a zero-width stretch. Only the common prefix of `distance_m` and `value` is read; no smoothing.
 auto brake_intervals(std::span<const double> distance_m, std::span<const double> value) -> std::vector<Interval>;
 
+/// Index of the interval that contains `distance_m` (both ends included); nullopt for none or a negative distance
+/// (no pointer). Used to label only the hovered gap band (item 9).
+auto interval_at(std::span<const Interval> intervals, double distance_m) -> std::optional<std::size_t>;
+
 /// A point or direction in item pixels, y down.
 struct Point
 {

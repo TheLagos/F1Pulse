@@ -35,6 +35,22 @@ auto brake_intervals(std::span<const double> distance_m, std::span<const double>
     return intervals;
 }
 
+auto interval_at(std::span<const Interval> intervals, double distance_m) -> std::optional<std::size_t>
+{
+    if (distance_m < 0.0)
+    {
+        return std::nullopt;
+    }
+    for (std::size_t i = 0; i < intervals.size(); ++i)
+    {
+        if (distance_m >= intervals[i].start_m && distance_m <= intervals[i].end_m)
+        {
+            return i;
+        }
+    }
+    return std::nullopt;
+}
+
 namespace
 {
 auto minus(Point a, Point b) -> Point

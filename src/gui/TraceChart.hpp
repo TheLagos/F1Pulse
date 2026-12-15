@@ -43,6 +43,9 @@ class TraceChart : public QQuickPaintedItem
     /// TelemetryController.gapSpans: {a: [{start, end}], b: [...]}.
     Q_PROPERTY(QVariant gapSpans READ gapSpans WRITE setGapSpans NOTIFY appearanceChanged)
     Q_PROPERTY(bool showGapLabels MEMBER m_show_gap_labels NOTIFY appearanceChanged)
+    /// The distance under the pointer while it is over the charts, -1 otherwise: only the band it falls in shows its
+    /// label; every band keeps its faint tint.
+    Q_PROPERTY(double gapHoverDistance MEMBER m_gap_hover_distance NOTIFY appearanceChanged)
     Q_PROPERTY(bool showAxis MEMBER m_show_axis NOTIFY appearanceChanged)
     Q_PROPERTY(double axisHeight MEMBER m_axis_height NOTIFY appearanceChanged)
     Q_PROPERTY(QColor colorA MEMBER m_color_a NOTIFY appearanceChanged)
@@ -148,6 +151,7 @@ class TraceChart : public QQuickPaintedItem
     std::vector<Interval> m_gaps_a;
     std::vector<Interval> m_gaps_b;
     bool m_show_gap_labels{false};
+    double m_gap_hover_distance{-1.0};
     bool m_show_axis{false};
     double m_axis_height{22.0};
     QColor m_color_a;

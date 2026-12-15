@@ -5,6 +5,7 @@
 #include <algorithm>
 #include <cmath>
 #include <cstddef>
+#include <optional>
 #include <vector>
 
 namespace
@@ -13,6 +14,7 @@ using f1_pulse::gui::arc_midpoint;
 using f1_pulse::gui::brake_intervals;
 using f1_pulse::gui::dots_merge;
 using f1_pulse::gui::Interval;
+using f1_pulse::gui::interval_at;
 using f1_pulse::gui::place_sector_labels;
 using f1_pulse::gui::Point;
 using f1_pulse::gui::Size;
@@ -141,6 +143,18 @@ TEST_SUITE("geometry")
             const auto track = loop({{50, 50}, {150, 50}, {150, 150}}, 10.0);
             CHECK(place_sector_labels(track, {}, {}, {200, 200}, clearance).empty());
         }
+    }
+
+    // Item 9: a gap band's label shows only while the pointer is over that band.
+    TEST_CASE("interval at a distance")
+    {
+        const std::vector<Interval> gaps{{100, 200}, {500, 650}};
+        CHECK(interval_at(gaps, 150.0) == std::optional<std::size_t>{0});
+        CHECK(interval_at(gaps, 100.0) == std::optional<std::size_t>{0}); // edges count
+        CHECK(interval_at(gaps, 650.0) == std::optional<std::size_t>{1});
+        CHECK_FALSE(interval_at(gaps, 300.0));
+        CHECK_FALSE(interval_at(gaps, -1.0)); // no pointer
+        CHECK_FALSE(interval_at({}, 150.0));
     }
 
     // Item 6: two cars this close share one dot, split between their colours.
