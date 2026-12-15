@@ -5,8 +5,8 @@ qt_standard_project_setup(REQUIRES 6.8)
 set(F1_QT_BIN_DIR "$<TARGET_FILE_DIR:Qt6::Core>")
 
 # QObject controllers shared by the application and tests/gui. QtCore and QtConcurrent only, no QML module.
-qt_add_library(f1_gui_core STATIC AppSettings.cpp ChatBridge.cpp ChatMessageModel.cpp ModelPreflight.cpp
-    TelemetryController.cpp)
+qt_add_library(f1_gui_core STATIC AppSettings.cpp ChartGeometry.cpp ChatBridge.cpp ChatMessageModel.cpp
+    ModelPreflight.cpp TelemetryController.cpp)
 target_include_directories(f1_gui_core PUBLIC "${PROJECT_SOURCE_DIR}/src")
 target_compile_features(f1_gui_core PUBLIC cxx_std_23)
 target_link_libraries(f1_gui_core
