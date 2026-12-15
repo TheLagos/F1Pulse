@@ -103,6 +103,8 @@ class TelemetryController final : public QObject
     /// {code: surname} from the race's driver list; a driver without a surname has no entry (S03).
     Q_PROPERTY(QVariantMap driverNames READ driverNames NOTIFY raceChanged)
     /// One row per lap of driver A: {lap, events: [{kind, driver|null}], delta|null, sign, warnings|null} (S04).
+    /// kind is Start, Rain, Finish (the race's last lap, from session_info total_laps), PitIn or PitOut; race-wide
+    /// events (driver null) come first.
     /// warnings is a count (0 included), null only for a lap with no loaded view and no shared-table row for A.
     /// Every row has the same keys. Solo: no B delta, events or warnings on any row. B without a trace
     /// (bMissingTelemetry): only the loaded lap's row hides B; the other rows keep B from the timing data, and are

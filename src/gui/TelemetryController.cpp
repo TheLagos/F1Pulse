@@ -918,11 +918,13 @@ void TelemetryController::buildLapRows()
     }
     const auto code_a = m_driver_a.toStdString();
     const auto code_b = m_driver_b.toStdString();
+    const int final_lap = m_session->source().expected_laps.value_or(-1); // no race length: no Finish
     for (const int lap : m_session->lap_numbers(code_a))
     {
         // S18B: B without a trace hides B on the loaded lap's row only; other rows keep B from the timing data.
         const bool single = solo() || (lap == m_lap && m_view && m_view->b_missing_telemetry);
         QVariantList events;
+        bool finish_added = false;
         for (const auto& event : telemetry::lap_events(*m_session, lap))
         {
             // Race-wide events, and pit events of the shown drivers only.
@@ -930,9 +932,21 @@ void TelemetryController::buildLapRows()
             {
                 continue;
             }
+            // The race's last lap (session_info total_laps) closes the race-wide events, before any pit event.
+            if (event.driver && !finish_added && lap == final_lap)
+            {
+                events << QVariantMap{{QStringLiteral("kind"), QStringLiteral("Finish")},
+                                      {QStringLiteral("driver"), QVariant()}};
+                finish_added = true;
+            }
             events << QVariantMap{
                 {QStringLiteral("kind"), event_kind(event.kind)},
                 {QStringLiteral("driver"), event.driver ? QVariant(to_qstring(*event.driver)) : QVariant()}};
+        }
+        if (!finish_added && lap == final_lap)
+        {
+            events << QVariantMap{{QStringLiteral("kind"), QStringLiteral("Finish")},
+                                  {QStringLiteral("driver"), QVariant()}};
         }
         const auto timing_a = m_session->recorded_timing(code_a, lap);
         const auto timing_b = single ? std::nullopt : m_session->recorded_timing(code_b, lap);

@@ -123,6 +123,7 @@ class TelemetryControllerTests final : public QObject
     void unavailableDriverIsListedWithItsReason();
     void driverNamesComeFromTheDriverList();
     void lapDistanceIsNullWhenNoSeriesHasSamples();
+    void finalLapCarriesAFinishEvent();
 };
 
 void TelemetryControllerTests::loadsRaceAndShowsDefaultComparison()
@@ -706,6 +707,50 @@ void TelemetryControllerTests::lapDistanceIsNullWhenNoSeriesHasSamples()
     QTRY_COMPARE(controller.lap(), 4);
     QTRY_COMPARE(controller.state(), State::Ready);
     QVERIFY(controller.lapDistance().isNull()); // a loaded view with no charted distance: unknown, not 0
+}
+
+void TelemetryControllerTests::finalLapCarriesAFinishEvent()
+{
+    const auto kinds = [](const QVariantMap& lap_row)
+    {
+        QStringList result;
+        for (const auto& event : lap_row.value(QStringLiteral("events")).toList())
+        {
+            const auto map = event.toMap();
+            const auto driver = map.value(QStringLiteral("driver"));
+            result << map.value(QStringLiteral("kind")).toString() + QLatin1Char(':') +
+                          (driver.isNull() ? QStringLiteral("ALL") : driver.toString());
+        }
+        return result;
+    };
+    RaceDir race;
+    // The race is 4 laps long and VER pits in on the last one: Finish is race-wide and comes before pit events.
+    race.write("session_info.json", R"({
+        "t0_date":"2024-07-07T13:04:57.029000","total_laps":4,
+        "session_info":{"Meeting":{"Name":"British Grand Prix"},"Type":"Race","Name":"Race"}
+    })");
+    race.write("session_laptimes.json", R"({
+        "drv":["HAM","HAM","VER","VER"],"lap":[3,4,3,4],"time":[90,91,92,93],
+        "s1":[29,30,31,31],"s2":[36,36,36,37],"s3":[25,25,25,25],
+        "del":[false,false,false,false],"pin":["None","None","None",3600.5],"pout":[null,null,null,null]
+    })");
+    {
+        TelemetryController controller(race.root());
+        QTRY_COMPARE(controller.state(), State::Ready);
+        const auto laps = controller.lapRows();
+        QCOMPARE(laps.size(), 2);
+        QVERIFY(kinds(row(laps, 0)).isEmpty());
+        QCOMPARE(kinds(row(laps, 1)), (QStringList{QStringLiteral("Finish:ALL"), QStringLiteral("PitIn:VER")}));
+    }
+
+    // Without a race length there is no final lap to mark.
+    race.write("session_info.json", R"({
+        "t0_date":"2024-07-07T13:04:57.029000",
+        "session_info":{"Meeting":{"Name":"British Grand Prix"},"Type":"Race","Name":"Race"}
+    })");
+    TelemetryController controller(race.root());
+    QTRY_COMPARE(controller.state(), State::Ready);
+    QCOMPARE(kinds(row(controller.lapRows(), 1)), QStringList{QStringLiteral("PitIn:VER")});
 }
 
 QTEST_GUILESS_MAIN(TelemetryControllerTests)
