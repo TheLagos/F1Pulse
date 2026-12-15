@@ -49,33 +49,6 @@ Rectangle {
         color: Theme.divider
     }
 
-    component Selector: ComboBox {
-        id: selector
-
-        property var selected // the controller's current value
-        signal picked(var value)
-
-        Layout.fillWidth: true
-        implicitHeight: Theme.selectorHeight
-        topInset: 0
-        bottomInset: 0
-        currentIndex: model ? model.indexOf(selected) : -1
-        font.pixelSize: Theme.fontBody
-        font.features: { "tnum": 1 }
-        background: Rectangle {
-            radius: Theme.radiusBlock
-            color: selector.hovered ? Theme.hover : Theme.raised
-            border.width: 1
-            border.color: selector.visualFocus || selector.popup.visible ? Theme.textSecondary : Theme.divider
-        }
-        onActivated: index => {
-            const value = model[index]
-            // Activation assigns currentIndex; restore the binding so the controller stays the source of truth.
-            currentIndex = Qt.binding(() => model ? model.indexOf(selected) : -1)
-            picked(value)
-        }
-    }
-
     // The selector itself is the row's second child, declared where the row is used.
     component SelectorRow: RowLayout {
         property alias label: rowLabel.text
@@ -216,7 +189,7 @@ Rectangle {
                 Item { Layout.fillWidth: true }
             }
 
-            // 2. Selectors.
+            // 2. Selectors (S03, S03B, S04).
             ColumnLayout {
                 Layout.leftMargin: Theme.space16
                 Layout.rightMargin: 18
@@ -226,34 +199,39 @@ Rectangle {
                     label: "Driver A"
                     labelColor: Theme.driverA
 
-                    Selector {
+                    SelectorField {
+                        id: driverAField
+                        Layout.fillWidth: true
                         enabled: root.raceLoaded
-                        model: root.telemetry.drivers
-                        selected: root.telemetry.driverA
-                        onPicked: value => root.telemetry.select(value, root.telemetry.driverB, root.telemetry.lap)
+                        valueText: root.telemetry.driverA
+                        popup: driverAPopup
                     }
                 }
                 SelectorRow {
                     label: "Driver B"
                     labelColor: Theme.driverB
 
-                    Selector {
+                    SelectorField {
+                        id: driverBField
+                        Layout.fillWidth: true
                         enabled: root.raceLoaded
-                        model: root.telemetry.drivers
-                        selected: root.telemetry.driverB
-                        onPicked: value => root.telemetry.select(root.telemetry.driverA, value, root.telemetry.lap)
+                        // S18B: B stays selected and is marked when it has no telemetry on this lap.
+                        valueText: root.telemetry.solo ? "None"
+                                 : root.telemetry.driverB + (root.telemetry.bMissingTelemetry ? " ⚠" : "")
+                        valueColor: root.telemetry.solo ? Theme.textSecondary : Theme.textPrimary
+                        popup: driverBPopup
                     }
                 }
                 SelectorRow {
                     label: "Lap"
                     labelColor: Theme.textPrimary
 
-                    Selector {
+                    SelectorField {
+                        id: lapField
+                        Layout.fillWidth: true
                         enabled: root.raceLoaded
-                        model: root.telemetry.laps
-                        selected: root.telemetry.lap
-                        displayText: root.telemetry.lap > 0 ? "Lap " + root.telemetry.lap : ""
-                        onPicked: value => root.telemetry.select(root.telemetry.driverA, root.telemetry.driverB, value)
+                        valueText: root.telemetry.lap > 0 ? "Lap " + root.telemetry.lap : ""
+                        popup: lapPopup
                     }
                 }
             }
@@ -520,6 +498,216 @@ Rectangle {
                     }
                 }
             }
+        }
+    }
+
+    // ---- selector lists ---------------------------------------------------------------------------------------------
+
+    function unavailableReason(code) {
+        const found = telemetry.unavailableDrivers.find(entry => entry.code === code)
+        return found ? found.reason : ""
+    }
+
+    function driverRows(forB) {
+        const names = telemetry.driverNames
+        const other = forB ? telemetry.driverA : telemetry.driverB
+        const current = forB ? telemetry.driverB : telemetry.driverA
+        const rows = telemetry.drivers.map(code => {
+            const reason = unavailableReason(code)
+                           || (code === other ? (forB ? "is Driver A" : "is Driver B") : "")
+            return { code: code, name: names[code] ?? "", text: code + " " + (names[code] ?? ""),
+                     enabled: reason.length === 0, reason: reason, selected: code === current }
+        })
+        if (!forB)
+            return rows
+        return [{ code: "", name: "", text: "None: show Driver A only", always: true, enabled: true, reason: "",
+                  selected: telemetry.solo, none: true },
+                { separator: true, enabled: false, text: "" }].concat(rows)
+    }
+
+    component DriverRow: RowLayout {
+        property var row: ({})
+        property color accent
+
+        spacing: Theme.space8
+
+        Label {
+            Layout.leftMargin: Theme.space8
+            Layout.preferredWidth: 12
+            text: parent.row.selected ? "✓" : ""
+            color: parent.accent
+            font.pixelSize: Theme.fontSecondary
+        }
+        Label {
+            visible: !parent.row.none
+            Layout.preferredWidth: 34
+            text: parent.row.code ?? ""
+            color: Theme.textPrimary
+            font.pixelSize: Theme.fontBody
+            font.weight: Theme.weightSemiBold
+        }
+        Label {
+            Layout.fillWidth: true
+            text: parent.row.none ? parent.row.text : parent.row.name ?? ""
+            color: parent.row.none ? Theme.textPrimary : Theme.textSecondary
+            font.pixelSize: Theme.fontBody
+            elide: Text.ElideRight
+        }
+        Label {
+            Layout.rightMargin: Theme.space12
+            visible: text.length > 0
+            text: parent.row.reason ?? ""
+            color: Theme.textSecondary
+            font.pixelSize: Theme.fontSmall
+        }
+    }
+
+    ListPopup {
+        id: driverAPopup
+
+        parent: driverAField
+        y: driverAField.height + Theme.space4
+        width: driverAField.width + 62
+        x: -62
+        rows: root.driverRows(false)
+        delegate: DriverRow { accent: Theme.driverA }
+        onPicked: row => {
+            close()
+            root.telemetry.select(row.code, root.telemetry.driverB, root.telemetry.lap)
+        }
+    }
+
+    ListPopup {
+        id: driverBPopup
+
+        parent: driverBField
+        y: driverBField.height + Theme.space4
+        width: driverBField.width + 62
+        x: -62
+        rows: root.driverRows(true)
+        delegate: DriverRow { accent: Theme.driverB }
+        onPicked: row => {
+            close()
+            root.telemetry.select(root.telemetry.driverA, row.code, root.telemetry.lap)
+        }
+    }
+
+    // S04: 330 px, Lap / Events / Δ. Each row renders from its own fields: a lap where B has no trace hides B only
+    // on that row (mixed shape). The Δ column exists only when driver B is selected.
+    ListPopup {
+        id: lapPopup
+
+        readonly property bool pair: !root.telemetry.solo
+
+        parent: lapField
+        y: lapField.height + Theme.space4
+        x: -62
+        width: 330
+        rowHeight: 30
+        visibleRows: 10
+        rows: root.telemetry.lapRows.map(lapRow => ({ lap: lapRow.lap, events: lapRow.events, delta: lapRow.delta,
+                                                      sign: lapRow.sign, warnings: lapRow.warnings,
+                                                      text: String(lapRow.lap), enabled: true,
+                                                      selected: lapRow.lap === root.telemetry.lap }))
+        header: RowLayout {
+            spacing: Theme.space8
+            height: 26
+
+            Label {
+                Layout.leftMargin: Theme.space12
+                Layout.preferredWidth: 36
+                text: "Lap"
+                color: Theme.textSecondary
+                font.pixelSize: Theme.fontSmall
+            }
+            Label {
+                Layout.fillWidth: true
+                text: "Events"
+                color: Theme.textSecondary
+                font.pixelSize: Theme.fontSmall
+            }
+            Label {
+                visible: lapPopup.pair
+                Layout.rightMargin: Theme.space12
+                Layout.preferredWidth: 72
+                horizontalAlignment: Text.AlignRight
+                text: "Δ " + root.telemetry.driverA + "−" + root.telemetry.driverB
+                color: Theme.textSecondary
+                font.pixelSize: Theme.fontSmall
+            }
+        }
+        delegate: LapRow {}
+        onPicked: row => {
+            close()
+            root.telemetry.select(root.telemetry.driverA, root.telemetry.driverB, row.lap)
+        }
+    }
+
+    component Tag: Rectangle {
+        property alias text: tagText.text
+        property color tint: Theme.textSecondary
+
+        implicitWidth: tagText.implicitWidth + 2 * Theme.space4
+        implicitHeight: 18
+        radius: 4
+        color: Theme.withAlpha(tint, 0.12)
+
+        Label {
+            id: tagText
+            anchors.centerIn: parent
+            color: parent.tint
+            font.pixelSize: 10
+            font.weight: Theme.weightSemiBold
+            font.features: { "tnum": 1 }
+        }
+    }
+
+    component LapRow: RowLayout {
+        id: lapRow
+
+        property var row: ({})
+        readonly property var labels: ({ Start: "START", PitIn: "PIT IN", PitOut: "PIT OUT", Rain: "RAIN" })
+
+        spacing: Theme.space8
+
+        Label {
+            Layout.leftMargin: Theme.space12
+            Layout.preferredWidth: 36
+            text: lapRow.row.lap ?? ""
+            color: Theme.textPrimary
+            font.pixelSize: Theme.fontBody
+            font.weight: lapRow.row.selected ? Theme.weightBold : Theme.weightRegular
+            font.features: { "tnum": 1 }
+        }
+        Flow {
+            Layout.fillWidth: true
+            spacing: Theme.space4
+            clip: true
+
+            Repeater {
+                model: lapRow.row.events ?? []
+
+                Tag {
+                    required property var modelData
+                    readonly property bool raceWide: modelData.driver === null || modelData.driver === undefined
+                    text: (raceWide ? "ALL " : modelData.driver + " ") + (lapRow.labels[modelData.kind] ?? modelData.kind)
+                    tint: raceWide ? Theme.textSecondary
+                        : modelData.driver === root.telemetry.driverA ? Theme.driverA : Theme.driverB
+                }
+            }
+            Tag {
+                visible: (lapRow.row.warnings ?? 0) > 0
+                text: "⚠ " + lapRow.row.warnings
+                tint: Theme.warning
+            }
+        }
+        ValueText {
+            visible: lapPopup.pair
+            Layout.rightMargin: Theme.space12
+            Layout.preferredWidth: 72
+            horizontalAlignment: Text.AlignRight
+            value: lapRow.row.delta
+            valueColor: lapRow.row.sign < 0 ? Theme.deltaGain : lapRow.row.sign > 0 ? Theme.deltaLoss : Theme.textPrimary
         }
     }
 }
