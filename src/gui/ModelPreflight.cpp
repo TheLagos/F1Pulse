@@ -49,6 +49,24 @@ auto minimum_ram_error(const std::filesystem::path& model, std::optional<std::ui
 }
 } // namespace
 
+auto resolve_model_path(const std::filesystem::path& path, std::span<const std::filesystem::path> search_dirs)
+    -> std::filesystem::path
+{
+    if (path.empty() || path.is_absolute() || search_dirs.empty())
+    {
+        return path;
+    }
+    for (const auto& dir : search_dirs)
+    {
+        std::error_code error;
+        if (const auto candidate = dir / path; std::filesystem::exists(candidate, error))
+        {
+            return candidate;
+        }
+    }
+    return search_dirs.front() / path;
+}
+
 auto system_host_probe() -> HostProbe
 {
     return {[] { return config::inspect_hardware(); }, [] { return config::inspect_backends(); },
@@ -58,6 +76,14 @@ auto system_host_probe() -> HostProbe
 auto configure_model(const ModelRequest& request, const HostProbe& host)
     -> std::expected<config::ConfigurationResult, LoadError>
 {
+    // A missing file is its own error, before any RAM or metadata check: the card names the full path (item 11).
+    std::error_code missing;
+    if (!request.model.empty() && !std::filesystem::exists(request.model, missing) && !missing)
+    {
+        const auto path = request.model.u8string();
+        return std::unexpected(LoadError{LoadErrorKind::ModelNotFound, std::string(path.begin(), path.end())});
+    }
+
     // The same reads, in the same order, as cli::run_setup.
     auto hardware = host.read_hardware();
     const auto backends = host.read_backends();

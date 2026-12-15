@@ -233,6 +233,7 @@ class ChatBridgeTests final : public QObject
     void shutdownTwiceIsSafeAndAskIsRejectedAfterIt();
     void loaderSuccessBecomesReady();
     void loaderFailureShowsSetupError();
+    void missingModelFileIsItsOwnErrorKind();
     void destroyingWhileLoaderRunsJoinsIt();
     void loaderReceivesTheSettingsModelRequest();
     void unsupportedModelSetsTheErrorKind();
@@ -531,6 +532,18 @@ void ChatBridgeTests::loaderSuccessBecomesReady()
     bridge.setComparison(comparison(QStringLiteral("ctx"), QStringLiteral("A")));
     QVERIFY(bridge.ask(QStringLiteral("q")));
     QTRY_COMPARE(finished.count(), 1);
+}
+
+// Item 11: the card and the status line tell a missing file apart from other load failures.
+void ChatBridgeTests::missingModelFileIsItsOwnErrorKind()
+{
+    SettingsFixture fixture;
+    ChatBridge bridge([](const gui::ModelRequest&)
+                      { return load_error(gui::LoadErrorKind::ModelNotFound, "D:\\models\\x.gguf"); },
+                      fixture.settings);
+    QTRY_COMPARE(bridge.state(), ChatBridge::State::Failed);
+    QCOMPARE(bridge.errorKind(), ChatBridge::ErrorKind::ModelNotFound);
+    QCOMPARE(bridge.errorDetail(), QStringLiteral("D:\\models\\x.gguf"));
 }
 
 void ChatBridgeTests::loaderFailureShowsSetupError()

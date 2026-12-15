@@ -109,6 +109,8 @@ auto error_kind(LoadErrorKind kind) -> ChatBridge::ErrorKind
         return ChatBridge::ErrorKind::UnsupportedModel;
     case LoadErrorKind::NotEnoughMemory:
         return ChatBridge::ErrorKind::NotEnoughMemory;
+    case LoadErrorKind::ModelNotFound:
+        return ChatBridge::ErrorKind::ModelNotFound;
     case LoadErrorKind::LoadFailed:
         break;
     }

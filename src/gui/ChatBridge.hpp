@@ -99,6 +99,7 @@ class ChatBridge final : public QObject
         None,
         UnsupportedModel,
         NotEnoughMemory,
+        ModelNotFound, // errorDetail is the full path that was looked at
         LoadFailed,
     };
     Q_ENUM(ErrorKind)

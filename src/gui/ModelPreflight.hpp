@@ -8,6 +8,7 @@
 #include <filesystem>
 #include <functional>
 #include <optional>
+#include <span>
 #include <string>
 
 namespace f1_pulse::gui
@@ -24,7 +25,8 @@ enum class LoadErrorKind
 {
     UnsupportedModel, // not a Llama GGUF (E6, E14)
     NotEnoughMemory,  // the host RAM check refused the model (E7)
-    LoadFailed,       // any other failure: missing or invalid file, invalid settings, engine initialization
+    ModelNotFound,    // no file at the path; the detail is the full path (E6)
+    LoadFailed,       // any other failure: unreadable or invalid file, invalid settings, engine initialization
 };
 
 struct LoadError
@@ -42,6 +44,12 @@ struct HostProbe
     std::function<config::BackendInfo()> read_backends;
     std::function<std::optional<std::uint64_t>()> read_effective_ram;
 };
+
+/// A model path for loading that never depends on the working directory. An absolute path stays. A relative one
+/// resolves under the first of `search_dirs` (the executable's folder, then the repository root in a development
+/// build) where the file exists; when it exists nowhere, under the first folder, so an error names a full path.
+auto resolve_model_path(const std::filesystem::path& path, std::span<const std::filesystem::path> search_dirs)
+    -> std::filesystem::path;
 
 /// Reads the real host through the configurator.
 auto system_host_probe() -> HostProbe;

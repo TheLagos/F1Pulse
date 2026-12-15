@@ -6,6 +6,7 @@
 #include <QList>
 #include <QObject>
 #include <QString>
+#include <QStringList>
 #include <QVariantMap>
 
 #include <cstddef>
@@ -25,7 +26,7 @@ struct AnswerSettings
 /// The settings a model load uses. They take effect only through a reload.
 struct ModelSettings
 {
-    QString path;
+    QString path;         // resolved for loading: never relative to the working directory
     int context_tokens{}; // 0 = automatic
     int cpu_threads{};    // 0 = automatic
 
@@ -81,6 +82,7 @@ class AppSettings final : public QObject
     {
         int detected_cores{};       // 0 when unknown: only automatic threads are valid then
         QString default_model_path; // used when no model path is stored
+        QStringList model_search_dirs{}; // where a relative model path resolves, in order (resolve_model_path)
     };
 
     static constexpr int min_answer_tokens = 128;

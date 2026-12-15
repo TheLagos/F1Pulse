@@ -53,6 +53,12 @@ auto to_path(const QString& text) -> std::filesystem::path
 #endif
 }
 
+auto to_qstring(const std::filesystem::path& path) -> QString
+{
+    const auto text = path.u8string();
+    return QString::fromUtf8(reinterpret_cast<const char*>(text.data()), static_cast<qsizetype>(text.size()));
+}
+
 /// The GUI's own default model (TASK-007 D7); the CLI keeps its 8B default.
 constexpr auto default_model_name = "Llama-3.2-3B-Instruct-Q4_K_M.gguf";
 constexpr auto default_race_relative = u8"data/raw/tracinginsights/2024/British Grand Prix/Race";
@@ -61,6 +67,7 @@ struct Defaults
 {
     std::filesystem::path model;
     std::filesystem::path race;
+    QStringList model_search_dirs; // a stored relative model path resolves here, never in the working directory
 };
 
 /// `relative` under the nearest ancestor of `start` (itself included) where it exists.
@@ -89,9 +96,12 @@ auto resolve_defaults() -> Defaults
     const auto exe_dir = to_path(QCoreApplication::applicationDirPath()).make_preferred();
     const auto model_relative = std::filesystem::path("model") / default_model_name;
     const auto race_relative = std::filesystem::path(default_race_relative).make_preferred();
+    // The executable's folder, then the repository this binary was built from (development builds).
+    const auto repo_root = std::filesystem::path(F1_DEFAULT_MODEL_DIR).parent_path().make_preferred();
     return {
         find_upward(exe_dir, model_relative).value_or(std::filesystem::path(F1_DEFAULT_MODEL_DIR) / default_model_name),
-        find_upward(exe_dir, race_relative).value_or(std::filesystem::path(F1_DEFAULT_RACE_DIR))};
+        find_upward(exe_dir, race_relative).value_or(std::filesystem::path(F1_DEFAULT_RACE_DIR)),
+        {to_qstring(exe_dir), to_qstring(repo_root)}};
 }
 
 /// Accepts `[model.gguf] [--race <dir>]`; explicit relative paths are relative to the working directory, as for
@@ -136,12 +146,6 @@ auto make_engine_loader() -> gui::EngineLoader
         }
         return gui::LoadedEngine{std::move(engine), gui::describe_configuration(*loaded), loaded->config.context_size};
     };
-}
-
-auto to_qstring(const std::filesystem::path& path) -> QString
-{
-    const auto text = path.u8string();
-    return QString::fromUtf8(reinterpret_cast<const char*>(text.data()), static_cast<qsizetype>(text.size()));
 }
 
 /// Makes the bundled Inter the application font. If it cannot be loaded, Qt keeps the system font and the reason is
@@ -194,7 +198,7 @@ int main(int argc, char* argv[])
     // Settings outlive the bridge that reads them. INI in the user's configuration folder on every platform.
     QSettings store(QSettings::IniFormat, QSettings::UserScope, QStringLiteral("F1Pulse"), QStringLiteral("F1Pulse"));
     const auto cores = config::inspect_hardware().effective_logical_cores.value_or(0);
-    gui::AppSettings settings(store, {static_cast<int>(cores), to_qstring(defaults.model)});
+    gui::AppSettings settings(store, {static_cast<int>(cores), to_qstring(defaults.model), defaults.model_search_dirs});
     if (arguments->model)
     {
         // A model named on the command line becomes the stored choice, absolute so a later start finds it.
@@ -203,7 +207,7 @@ int main(int argc, char* argv[])
         settings.setModelPath(to_qstring(absolute.empty() ? *arguments->model : absolute));
     }
     qInfo().noquote() << "settings:" << store.fileName();
-    qInfo().noquote() << "model:" << settings.modelPath();
+    qInfo().noquote() << "model:" << settings.modelSettings().path;
     qInfo().noquote() << "race:" << to_qstring(arguments->race);
 
     gui::ChatBridge chat(make_engine_loader(), settings);

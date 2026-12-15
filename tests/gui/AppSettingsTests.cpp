@@ -62,6 +62,27 @@ class AppSettingsTests final : public QObject
         QFile::remove(settings_file());
     }
 
+    // Item 11: a stored relative path never depends on the working directory.
+    void a_relative_model_path_resolves_from_the_search_folders()
+    {
+        QVERIFY(QDir(m_dir.path()).mkpath(QStringLiteral("exe/model")));
+        QVERIFY(QDir(m_dir.path()).mkpath(QStringLiteral("repo/model")));
+        const auto exe_dir = m_dir.filePath(QStringLiteral("exe"));
+        const auto repo_root = m_dir.filePath(QStringLiteral("repo"));
+        write_file(repo_root + QStringLiteral("/model/b.gguf"), QByteArrayLiteral("GGUF"));
+        const auto backing = store();
+        backing->setValue(QStringLiteral("model/path"), QStringLiteral("model/b.gguf"));
+        AppSettings settings(*backing, {detected_cores, default_model(), {exe_dir, repo_root}});
+        QCOMPARE(settings.modelPath(), QStringLiteral("model/b.gguf")); // shown as stored
+        QCOMPARE(QDir::cleanPath(settings.modelSettings().path), QDir::cleanPath(repo_root + "/model/b.gguf"));
+
+        settings.setModelPath(QStringLiteral("model/none.gguf")); // found nowhere: the executable folder's path
+        QCOMPARE(QDir::cleanPath(settings.modelSettings().path), QDir::cleanPath(exe_dir + "/model/none.gguf"));
+
+        settings.setModelPath(default_model()); // absolute: unchanged
+        QCOMPARE(settings.modelSettings().path, default_model());
+    }
+
     void an_empty_store_gives_the_defaults_without_a_reset()
     {
         const auto backing = store();
