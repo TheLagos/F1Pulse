@@ -498,6 +498,8 @@ Rectangle {
                 }
 
                 Rectangle {
+                    id: badge
+
                     visible: root.telemetry.warnings.length > 0
                     implicitWidth: badgeText.implicitWidth + 2 * Theme.space8
                     implicitHeight: badgeText.implicitHeight + Theme.space8
@@ -519,8 +521,64 @@ Rectangle {
                     }
 
                     HoverHandler { id: warningHover }
-                    ToolTip.visible: warningHover.hovered
-                    ToolTip.text: root.telemetry.warnings.join("\n")
+
+                    // S18B: to the right of the badge, the warnings grouped under each driver, in words.
+                    ToolTip {
+                        id: warningTip
+
+                        readonly property real maxTextWidth: 300
+
+                        parent: badge
+                        x: badge.width + Theme.space8
+                        y: 0
+                        visible: warningHover.hovered
+                        delay: 300
+                        padding: 10
+                        background: Rectangle {
+                            radius: Theme.radiusBlock
+                            color: Theme.hover
+                            border.width: 1
+                            border.color: Theme.divider
+                        }
+                        contentItem: ColumnLayout {
+                            spacing: Theme.space8
+
+                            Repeater {
+                                model: root.telemetry.warningGroups
+
+                                ColumnLayout {
+                                    id: group
+
+                                    required property var modelData
+
+                                    spacing: 2
+
+                                    Label {
+                                        text: group.modelData.driver
+                                        color: group.modelData.driver === root.telemetry.driverA ? Theme.driverA
+                                                                                                 : Theme.driverB
+                                        font.pixelSize: Theme.fontSecondary
+                                        font.weight: Theme.weightBold
+                                    }
+                                    Repeater {
+                                        model: group.modelData.items
+
+                                        Label {
+                                            required property string modelData
+
+                                            Layout.maximumWidth: warningTip.maxTextWidth
+                                            text: "· " + modelData
+                                            wrapMode: Text.Wrap
+                                            textFormat: Text.PlainText
+                                            color: Theme.textPrimary
+                                            font.pixelSize: Theme.fontSecondary
+                                            font.features: { "tnum": 1 }
+                                        }
+                                    }
+                                }
+                            }
+                        }
+                    }
                 }
             }
 
