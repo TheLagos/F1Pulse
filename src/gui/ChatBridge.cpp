@@ -296,7 +296,7 @@ void ChatBridge::stop()
 {
     if (m_service && m_state == State::Busy)
     {
-        m_service->cancel_current();
+        m_request_stop.request_stop(); // this answer's own request, even if an older one is still winding down
     }
 }
 
@@ -344,8 +344,10 @@ bool ChatBridge::reloadModel()
     m_current_request_id = 0;
     if (m_service)
     {
-        m_service->shutdown(); // joins the idle worker
-        m_service.reset();     // releases the engine here, on the GUI thread, before the next model loads
+        // Joins the worker. It is idle unless an answer stopped by New chat or a comparison change is still
+        // returning from the engine; then this waits on the GUI thread for that request to end.
+        m_service->shutdown();
+        m_service.reset(); // releases the engine here, on the GUI thread, before the next model loads
     }
     m_context_tokens = 0;
     emit contextBudgetChanged();
@@ -588,6 +590,7 @@ auto ChatBridge::systemText() const -> std::string
 auto ChatBridge::submit(const assistant::BuiltPrompt& prompt, const ai::SamplingParams& sampling) -> bool
 {
     const auto request_id = m_next_request_id++;
+    std::stop_source request_stop;
     // T4: runs on the inference worker; it never blocks and never touches bridge state, it only posts.
     const auto status = m_service->submit(prompt.prompt, sampling,
                                           [this, request_id](const ai::GenerationEvent& event)
@@ -595,12 +598,14 @@ auto ChatBridge::submit(const assistant::BuiltPrompt& prompt, const ai::Sampling
                                               QMetaObject::invokeMethod(
                                                   this, [this, request_id, event] { onEvent(request_id, event); },
                                                   Qt::QueuedConnection);
-                                          });
+                                          },
+                                          request_stop);
     if (status != services::SubmitStatus::Accepted)
     {
         return false;
     }
     m_current_request_id = request_id;
+    m_request_stop = std::move(request_stop);
     m_answer_timer.start();
     return true;
 }
@@ -632,7 +637,7 @@ void ChatBridge::cancelActive()
     if (m_state == State::Busy)
     {
         // The abandoned request's remaining events carry an old id and are dropped in onEvent().
-        m_service->cancel_current();
+        m_request_stop.request_stop();
         m_current_request_id = 0;
         setState(State::Ready);
     }

@@ -22,8 +22,8 @@ InferenceService::~InferenceService()
     shutdown();
 }
 
-auto InferenceService::submit(std::string prompt, ai::SamplingParams params, ai::CallbackFunction callback)
-    -> SubmitStatus
+auto InferenceService::submit(std::string prompt, ai::SamplingParams params, ai::CallbackFunction callback,
+                              std::stop_source stop_source) -> SubmitStatus
 {
     {
         const std::lock_guard lock(m_mutex);
@@ -42,8 +42,12 @@ auto InferenceService::submit(std::string prompt, ai::SamplingParams params, ai:
     }
 
     // Construct and destroy callback targets outside the lock, including on rejection.
+    if (!stop_source.stop_possible())
+    {
+        stop_source = std::stop_source{}; // a source without stop state could never cancel this request
+    }
     auto request =
-        std::make_unique<Request>(std::move(prompt), std::move(params), std::move(callback), std::stop_source{});
+        std::make_unique<Request>(std::move(prompt), std::move(params), std::move(callback), std::move(stop_source));
     {
         const std::lock_guard lock(m_mutex);
         if (m_closing)
@@ -117,8 +121,14 @@ void InferenceService::run()
             }
         }
 
-        if (closing)
+        // Skipped during shutdown, or stopped by its caller while it was still queued.
+        if (closing || token.stop_requested())
         {
+            if (!closing)
+            {
+                const std::lock_guard lock(m_mutex);
+                m_active_stop_source.reset();
+            }
             request->callback(ai::Cancelled{});
             continue;
         }

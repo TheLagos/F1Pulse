@@ -19,6 +19,7 @@
 #include <functional>
 #include <memory>
 #include <string>
+#include <stop_token>
 #include <thread>
 
 namespace f1_pulse::gui
@@ -227,6 +228,7 @@ class ChatBridge final : public QObject
     std::uint32_t m_context_tokens{0};
     std::uint64_t m_next_request_id{1};
     std::uint64_t m_current_request_id{0};
+    std::stop_source m_request_stop{std::nostopstate}; // stops the submitted request only, queued or running
     bool m_shut_down{false};
     bool m_closing_waits_for_load{false};
     bool m_close_reported{false};

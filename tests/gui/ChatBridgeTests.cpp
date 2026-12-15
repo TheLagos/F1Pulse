@@ -246,6 +246,7 @@ class ChatBridgeTests final : public QObject
     void requestCloseAfterShutdownDuringLoadReportsOnce();
     void multiTurnKeepsEarlierTurnsInThePrompt();
     void newChatClearsAndStopsARunningAnswer();
+    void stopReachesAQuestionQueuedBehindACancelledAnswer();
     void comparisonChangeClearsTheChatButAReloadOfTheSameDoesNot();
     void promptOverflowIsAnInlineErrorAndKeepsTheChat();
     void staleOverflowIsDroppedAfterNewChatOrComparison();
@@ -935,6 +936,60 @@ void ChatBridgeTests::newChatClearsAndStopsARunningAnswer()
     QVERIFY(probe->prompt(2).find("first question") == std::string::npos);
     QVERIFY(probe->prompt(2).find("remembered answer") == std::string::npos);
     QVERIFY(bridge.hasContext()); // the comparison stays
+}
+
+// Report §6 item 2: after New chat the cancelled answer may still be winding down on the worker. Stop on the next
+// question must reach that question, even while it is still queued behind the old one.
+void ChatBridgeTests::stopReachesAQuestionQueuedBehindACancelledAnswer()
+{
+    auto probe = std::make_shared<Probe>();
+    auto release_first = std::make_shared<std::atomic<bool>>(false);
+    ChatBridge bridge(
+        make_engine(probe,
+                    [probe, release_first](std::string_view prompt, const ai::CallbackFunction& callback,
+                                           std::stop_token stop)
+                    {
+                        if (prompt.find("SLOW-TO-STOP") != std::string_view::npos)
+                        {
+                            wait_for_stop(stop);
+                            probe->stop_seen = true;
+                            while (!release_first->load()) // still winding down after the stop
+                            {
+                                std::this_thread::sleep_for(std::chrono::milliseconds(2));
+                            }
+                            callback(ai::Cancelled{});
+                            return;
+                        }
+                        if (stop.stop_requested())
+                        {
+                            callback(ai::Cancelled{});
+                            return;
+                        }
+                        callback(ai::TextChunk{"full answer"});
+                        callback(ai::Done{});
+                    }),
+        QStringLiteral("fake"));
+    QSignalSpy finished(&bridge, &ChatBridge::answerFinished);
+    bridge.setComparison(comparison(QStringLiteral("ctx"), QStringLiteral("A")));
+
+    QVERIFY(bridge.ask(QStringLiteral("SLOW-TO-STOP")));
+    QTRY_VERIFY(probe->entered.load());
+    bridge.newChat();
+    QTRY_VERIFY(probe->stop_seen.load()); // the old answer is stopped but has not returned yet
+
+    QVERIFY(bridge.ask(QStringLiteral("second question")));
+    QCOMPARE(bridge.state(), ChatBridge::State::Busy);
+    bridge.stop();
+    release_first->store(true);
+
+    QTRY_COMPARE(finished.count(), 1);
+    QCOMPARE(finished.at(0).at(0).value<ChatBridge::Outcome>(), ChatBridge::Outcome::Cancelled);
+    QCOMPARE(bridge.state(), ChatBridge::State::Ready);
+    QVERIFY(!bridge.liveAnswer().contains(QStringLiteral("full answer")));
+    {
+        const std::lock_guard lock(probe->mutex);
+        QCOMPARE(probe->prompts.size(), std::size_t{1}); // the stopped question never reached the engine
+    }
 }
 
 void ChatBridgeTests::comparisonChangeClearsTheChatButAReloadOfTheSameDoesNot()
