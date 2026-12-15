@@ -534,7 +534,7 @@ void ChatBridge::onEvent(std::uint64_t request_id, const ai::GenerationEvent& ev
                 {
                     // E12: nothing to show and nothing worth remembering.
                     m_messages.fail(m_answer_row, ChatMessageModel::ErrorKind::Empty);
-                    finish(Outcome::Failed, QStringLiteral("The model returned an empty answer."));
+                    finish(Outcome::Error, QStringLiteral("The model returned an empty answer."));
                     return;
                 }
                 m_messages.finish(m_answer_row, seconds);
@@ -558,7 +558,7 @@ void ChatBridge::onEvent(std::uint64_t request_id, const ai::GenerationEvent& ev
                     return;
                 }
                 m_messages.fail(m_answer_row, ChatMessageModel::ErrorKind::GenerationFailed, detail);
-                finish(Outcome::Failed, detail);
+                finish(Outcome::Error, detail);
             }
         },
         event);

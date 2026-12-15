@@ -89,7 +89,7 @@ class ChatBridge final : public QObject
     {
         Done,
         Cancelled,
-        Failed,
+        Error, // the model failed or returned an empty answer; not "Failed", a State key (QML shares the scope)
         ContextOverflow,
     };
     Q_ENUM(Outcome)

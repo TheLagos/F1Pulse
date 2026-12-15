@@ -79,7 +79,7 @@ Rectangle {
             case ChatBridge.Outcome.ContextOverflow:
                 root.finishPending("", qsTr("This question and the lap data are too long for the model."), true)
                 break
-            case ChatBridge.Outcome.Failed:
+            case ChatBridge.Outcome.Error:
                 root.finishPending("", qsTr("The model could not answer: %1").arg(detail), true)
                 break
             default: // Cancelled: only on shutdown

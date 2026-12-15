@@ -7,6 +7,7 @@
 
 #include <QCoreApplication>
 #include <QElapsedTimer>
+#include <QMetaEnum>
 #include <QSettings>
 #include <QSignalSpy>
 #include <QTemporaryDir>
@@ -259,6 +260,7 @@ class ChatBridgeTests final : public QObject
     void promptAndSamplingFollowTheSettings();
     void contextSectionsBytesAndBudgetAreExposed();
     void limitsMatchTheFitTest();
+    void enumKeysAreUniqueForQml();
 };
 
 void ChatBridgeTests::eventsArriveOnGuiThreadInOrder()
@@ -1234,7 +1236,7 @@ void ChatBridgeTests::generationFailureIsAnInlineError()
     bridge.setComparison(comparison(QStringLiteral("ctx"), QStringLiteral("A")));
     QVERIFY(bridge.ask(QStringLiteral("q")));
     QTRY_COMPARE(finished.count(), 1);
-    QCOMPARE(finished.at(0).at(0).value<ChatBridge::Outcome>(), ChatBridge::Outcome::Failed);
+    QCOMPARE(finished.at(0).at(0).value<ChatBridge::Outcome>(), ChatBridge::Outcome::Error);
     const auto& messages = *bridge.messages();
     QCOMPARE(row_value(messages, 1, ChatMessageModel::ErrorKindRole).value<ChatMessageModel::ErrorKind>(),
              ChatMessageModel::ErrorKind::GenerationFailed);
@@ -1357,6 +1359,25 @@ void ChatBridgeTests::limitsMatchTheFitTest()
     QCOMPARE(ChatBridge::max_question_bytes, std::size_t{1024});
     QCOMPARE(gui::AppSettings::max_answer_tokens, 1024);
     QCOMPARE(gui::AppSettings::contextTokenOptions(), (QList<int>{0, 4096}));
+}
+
+// QML puts the keys of every enum of a type in one scope (ChatBridge.Failed): a shared key overwrites another
+// enum's value and logs a registration warning (report §6 item 4).
+void ChatBridgeTests::enumKeysAreUniqueForQml()
+{
+    QStringList keys;
+    const auto& meta = ChatBridge::staticMetaObject;
+    for (int e = meta.enumeratorOffset(); e < meta.enumeratorCount(); ++e)
+    {
+        const auto enumerator = meta.enumerator(e);
+        for (int k = 0; k < enumerator.keyCount(); ++k)
+        {
+            const auto key = QString::fromLatin1(enumerator.key(k));
+            QVERIFY2(!keys.contains(key), qPrintable(key + QStringLiteral(" is a key of two ChatBridge enums")));
+            keys.append(key);
+        }
+    }
+    QVERIFY(keys.contains(QStringLiteral("Error")));
 }
 
 QTEST_GUILESS_MAIN(ChatBridgeTests)
