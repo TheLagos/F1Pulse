@@ -128,7 +128,7 @@ After the model loads, type your question and press Enter. The answer streams as
 
 ## 4. Run the desktop app (Windows)
 
-The Qt Quick desktop app is optional and builds only with `F1_BUILD_GUI=ON`. It needs the Qt 6.8 LTS kit for MSVC (`msvc2022_64`). Point `F1_QT_DIR` at the kit for the configure step only:
+The Qt Quick desktop app is optional and builds only with `F1_BUILD_GUI=ON`. It needs the Qt 6.8 LTS kit for MSVC (`msvc2022_64`) with the Quick, Quick Controls 2, Svg, Concurrent and Test modules; the default kit selection includes all of them. Point `F1_QT_DIR` at the kit for the configure step only:
 
 ```powershell
 $env:F1_QT_DIR = 'C:\Qt\6.8.3\msvc2022_64'
@@ -148,16 +148,21 @@ Start the app in any of these ways:
 
 You can also double-click `f1_pulse_gui.exe` in Explorer.
 
+The interface font, Inter, is part of the source tree: `src/gui/fonts/InterVariable.ttf` under the SIL Open Font License (`src/gui/fonts/OFL.txt`). It is compiled into the executable, so nothing has to be installed. If it cannot be loaded, the app logs a warning and uses the system font. The icons are SVG files in `src/gui/qml/assets/`; `windeployqt` copies the `qsvg` image plugin that draws them.
+
 ```
 f1_pulse_gui [path/to/model.gguf] [--race <dir>]
 ```
 
 - **Model:** the default is `model\Llama-3.2-3B-Instruct-Q4_K_M.gguf`. A positional GGUF path overrides it.
 - **Race:** the default is `data\raw\tracinginsights\2024\British Grand Prix\Race`. `--race <dir>` overrides it.
-- **Lookup:** the defaults do not depend on the working directory. The app searches upward from the executable's folder for `model\Llama-3.2-3B-Instruct-Q4_K_M.gguf` and for the Race directory. If not found, it uses the source tree it was built from. Explicit relative paths are relative to the working directory.
-- **Errors:** missing or invalid race data or model files open an error dialog with the path and the reason. The telemetry view works without a model. A usage error opens a message box.
+- **Lookup:** the defaults do not depend on the working directory. The app searches upward from the executable's folder for `model\Llama-3.2-3B-Instruct-Q4_K_M.gguf` and for the Race directory. If not found, it uses the source tree it was built from. Paths given on the command line are relative to the working directory.
+- **Settings:** stored in `%APPDATA%\F1Pulse\F1Pulse.ini`. A model path given on the command line becomes the stored choice. A relative model path in the settings resolves from the executable's folder first, then from the repository root of a development build. An unreadable or out-of-range value falls back to its default, and the app shows a "Settings reset" notice.
+- **Errors:** missing or invalid race data shows a card with the folder and the loader's reason; place the files and restart. A model that is missing, unsupported or too large for the free RAM shows a card in the chat with the full path and a way to choose another file. The telemetry view works without a model. A usage error opens a message box.
 
-The race loads first and shows HAM vs VER lap 3. The model loads in the background; closing the window during the load waits for it to finish.
+The race loads first and shows HAM vs VER lap 3. The model loads in the background. Model changes in Settings apply through "Apply and reload model".
+
+Closing the window stops a running answer and unloads the model behind a "Closing…" overlay. During a model load it waits for the load to finish, because llama.cpp cannot interrupt it. While the model is still reading the prompt, the stop takes effect only after that step, which can take about 10 s on a CPU.
 
 ## Optional GPU build (Vulkan)
 
@@ -204,7 +209,8 @@ Select CUDA with `-DF1_GPU_BACKEND=CUDA`. The configurator uses CPU mode when it
 | `cmake` or `ctest` missing or the wrong version on Windows | Open the VS 2026 Developer PowerShell. Run `Get-Command cmake,ctest` to check the resolved tools, then check both versions. |
 | `Visual Studio 18 2026` missing from `cmake --help` | Use CMake 4.2 or newer. If CMake lists the generator but cannot find the instance, check the VS 2026 C++ workload and Windows SDK in Visual Studio Installer. |
 | `gcc`, `g++`, `cmake`, `ctest`, or `ninja` missing in Ubuntu | Install `build-essential`, `cmake`, and `ninja-build` in the Ubuntu WSL2 distribution used for the build. |
-| Model not found | Put the `.gguf` into `model/` or pass its path as an argument. |
+| Model not found | Put the `.gguf` into `model/` or pass its path as an argument. In the desktop app, choose the file in Settings. |
+| Desktop app icons are blank | The `qsvg` plugin is missing next to the executable (`imageformats\qsvg.dll`). Rebuild with `F1_GUI_DEPLOY=ON`, or run `windeployqt` on the executable. |
 | Setup reports insufficient RAM, or the process is killed while loading | Try a smaller model. If you control the container or WSL2 memory limit, check the effective limit and current usage. |
 | Vulkan configure stops with a message about the SDK | Install the Vulkan SDK and make sure `glslc` is available. |
 | Vulkan build fails with `MSB6003` / "compiler broken" | Path too long, see the section above. |

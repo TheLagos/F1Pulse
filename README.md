@@ -2,6 +2,26 @@
 
 A local, offline AI assistant for Formula 1 telemetry analysis, written in C++23 on top of [llama.cpp](https://github.com/ggerganov/llama.cpp).
 
+## v0.2: desktop app
+
+The Qt Quick desktop app compares any two drivers on any lap of the same Race. You pick Driver A, Driver B (or none) and the lap. The app shows:
+
+- the lap and sector times;
+- the gap per sector;
+- a telemetry summary;
+- the circuit map;
+- speed, throttle and brake traces over lap distance.
+
+A race engineer chat answers questions about the selected comparison only. It uses the same local model and the same grounding as the console, and every value it receives can be inspected under "What the model sees". Settings choose the answer language (Auto, Ukrainian, English), the detail, the sampling and the model file. Telemetry works without a model.
+
+![HAM vs VER, lap 3](docs/screenshots/compare.png)
+
+![The chat beside the charts](docs/screenshots/chat.png)
+
+![Settings](docs/screenshots/settings.png)
+
+Build and run: [BUILD.md](BUILD.md#4-run-the-desktop-app-windows).
+
 ## v0.1.0: grounded console chat
 
 Release v0.1.0 is a console application that answers questions about one fixed comparison: **Hamilton (HAM) vs Verstappen (VER), lap 3 of the 2024 British Grand Prix Race**.
@@ -85,11 +105,16 @@ Setup options, memory budgets and further details: [BUILD.md](BUILD.md#3-run-the
 - **Memory.** The recommended 3B Q4_K_M model needs about 5.3 GiB of free RAM (measured; may vary with hardware and settings).
 - **Plain-text instructions.** Control markers in questions and data are neutralized, but small models may still follow instructions written as plain text in a question instead of the grounding rules.
 - **Data and model are not shipped.** Both must be obtained and placed locally.
-- **Fixed scope.** Only the HAM vs VER lap 3 comparison is available; the default model path still points to the 8B model.
+- **Fixed scope (console).** The console offers only the HAM vs VER lap 3 comparison; its default model path still points to the 8B model. The desktop app covers every driver and lap of the one Race.
+- **Desktop app.**
+  - The interface is English only; Ukrainian applies to answers.
+  - Retry on an error asks the question again as a new message; the failed turn stays in the history.
+  - Closing the window while the model is still reading a long prompt can take about 10 s on a CPU.
+  - Missing race data needs a restart after the files are in place.
 
 ## Roadmap
 
-- v0.2: desktop UI (Qt).
+- v0.2: desktop UI (Qt Quick).
 
 ## Platform support
 
@@ -101,7 +126,7 @@ Setup options, memory budgets and further details: [BUILD.md](BUILD.md#3-run-the
 ## Architecture
 
 ```
-cli           console chat and model setup
+cli, gui      console chat and model setup; Qt Quick desktop app (optional)
   |
 services      inference service (single worker, FIFO queue)
   |
@@ -120,6 +145,7 @@ Each module is a separate static library with its own `CMakeLists.txt`.
 | Module | Responsibility |
 |---|---|
 | `src/cli` | Console application and interactive model setup |
+| `src/gui` | Qt Quick desktop app: telemetry controller, chat bridge, settings, chart and map painters (built with `F1_BUILD_GUI=ON`) |
 | `src/services` | `InferenceService`: task queue, worker thread, cancellation |
 | `src/ai` | `IAIEngine` interface and `LlamaEngine`: init, tokenize, embed, streaming inference |
 | `src/textstream` | `Accumulator`: turns raw token bytes into safe-to-display text |
