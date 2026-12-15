@@ -176,7 +176,7 @@ auto track_frame(const std::optional<telemetry::Bounds>& bounds) -> std::optiona
     {
         return std::nullopt;
     }
-    return TrackFrame{bounds->min_x, bounds->min_y, scale, (1.0 - width / scale) / 2.0, (1.0 - height / scale) / 2.0};
+    return TrackFrame{bounds->min_x, bounds->max_y, scale, (1.0 - width / scale) / 2.0, (1.0 - height / scale) / 2.0};
 }
 
 auto build_lap_view(const SessionPtr& session, const std::string& code_a, const std::string& code_b, int lap)
@@ -442,9 +442,10 @@ auto table_warnings(const std::optional<telemetry::RecordedTiming>& timing) -> i
     return count + (timing->deleted == telemetry::FlagState::Present ? 1 : 0);
 }
 
+/// Source coordinates to the unit square with y pointing down, as QML draws: the only place y is flipped.
 auto to_unit(const TrackFrame& frame, double x, double y) -> QPointF
 {
-    return {(x - frame.min_x) / frame.scale + frame.offset_x, (y - frame.min_y) / frame.scale + frame.offset_y};
+    return {(x - frame.min_x) / frame.scale + frame.offset_x, (frame.max_y - y) / frame.scale + frame.offset_y};
 }
 
 auto point_map(QPointF point) -> QVariantMap
@@ -660,7 +661,8 @@ auto TelemetryController::sectorTicks() const -> QVariantList
         const auto before = telemetry::point_at(positions, distance - step_m).value_or(*at);
         const auto after = telemetry::point_at(positions, distance + step_m).value_or(*at);
         auto tick = point_map(to_unit(*m_view->frame, at->x, at->y));
-        tick.insert(QStringLiteral("angle"), std::atan2(after.y - before.y, after.x - before.x));
+        // Negated dy: the same y flip as to_unit, so the angle is in the unit frame.
+        tick.insert(QStringLiteral("angle"), std::atan2(-(after.y - before.y), after.x - before.x));
         ticks << tick;
     }
     return ticks;

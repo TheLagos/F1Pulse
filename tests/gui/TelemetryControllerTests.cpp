@@ -608,25 +608,30 @@ void TelemetryControllerTests::trackOutlineAndPositionsAreNormalised()
     TelemetryController controller(race.root());
     QTRY_COMPARE(controller.state(), State::Ready);
 
-    // 1,000 x 500 scales by 1,000; the shorter axis is centred: y = 0.25 ... 0.75.
+    // 1,000 x 500 scales by 1,000; the shorter axis is centred: y = 0.25 ... 0.75. The frame is a screen frame, y
+    // pointing down: source y is flipped once here, so the circuit is not drawn mirrored.
     const auto outline = controller.trackOutline();
     QCOMPARE(outline.size(), 4);
-    QVERIFY(near(point(outline.at(0)), {0.0, 0.25}));
-    QVERIFY(near(point(outline.at(2)), {1.0, 0.75}));
+    QVERIFY(near(point(outline.at(0)), {0.0, 0.75})); // source (0, 0): bottom left
+    QVERIFY(near(point(outline.at(2)), {1.0, 0.25})); // source (1000, 500): top right
 
     const auto ticks = controller.sectorTicks();
     QCOMPARE(ticks.size(), 2);
-    QVERIFY(near(point(ticks.at(0)), {1.0, 0.25}));
-    QVERIFY(near(point(ticks.at(1)), {1.0, 0.75}));
-    QVERIFY(std::isfinite(ticks.at(0).toMap().value(QStringLiteral("angle")).toDouble()));
+    QVERIFY(near(point(ticks.at(0)), {1.0, 0.75}));
+    QVERIFY(near(point(ticks.at(1)), {1.0, 0.25}));
+    // At 1,800 m the track turns from +x to +y in the source; on screen +y is up, so the angle is negated.
+    const double source_angle = std::atan2(500.0 / 2400.0, 1000.0 / 1800.0);
+    QVERIFY(std::abs(ticks.at(0).toMap().value(QStringLiteral("angle")).toDouble() + source_angle) < 1e-6);
 
     // positionAt: inclusive at both ends of the lap, null outside it, per driver, in A's frame.
-    QVERIFY(near(point(controller.positionAt(QStringLiteral("HAM"), 0.0)), {0.0, 0.25}));
-    QVERIFY(near(point(controller.positionAt(QStringLiteral("HAM"), 5800.0)), {0.0, 0.75}));
-    QVERIFY(near(point(controller.positionAt(QStringLiteral("HAM"), 900.0)), {0.5, 0.25}));
+    QVERIFY(near(point(controller.positionAt(QStringLiteral("HAM"), 0.0)), {0.0, 0.75}));
+    QVERIFY(near(point(controller.positionAt(QStringLiteral("HAM"), 5800.0)), {0.0, 0.25}));
+    QVERIFY(near(point(controller.positionAt(QStringLiteral("HAM"), 900.0)), {0.5, 0.75}));
+    // One known point maps to the same spot through the outline and positionAt: source (1000, 500) at 4,200 m.
+    QVERIFY(near(point(controller.positionAt(QStringLiteral("HAM"), 4200.0)), point(outline.at(2))));
     QVERIFY(controller.positionAt(QStringLiteral("HAM"), -0.1).isNull());
     QVERIFY(controller.positionAt(QStringLiteral("HAM"), 5800.1).isNull());
-    QVERIFY(near(point(controller.positionAt(QStringLiteral("VER"), 0.0)), {0.5, 0.25}));
+    QVERIFY(near(point(controller.positionAt(QStringLiteral("VER"), 0.0)), {0.5, 0.75}));
     QVERIFY(controller.positionAt(QStringLiteral("XXX"), 0.0).isNull());
 
     // The short trace has no positions: no outline, no ticks, no points.

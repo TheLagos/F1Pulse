@@ -32,11 +32,11 @@ struct ChartSeries
 };
 
 /// Maps the source's planar coordinates into the unit square: scaled by the longer side of A's bounds, the shorter
-/// axis centred. y keeps the source's direction.
+/// axis centred. y is flipped to point down (screen frame) for the outline, the sector ticks and positionAt alike.
 struct TrackFrame
 {
     double min_x{};
-    double min_y{};
+    double max_y{}; // source y grows up; the unit frame's y grows down, so y is measured from the top
     double scale{1.0};
     double offset_x{};
     double offset_y{};
@@ -112,7 +112,7 @@ class TelemetryController final : public QObject
     Q_PROPERTY(QVariant sectorBar READ sectorBar NOTIFY viewChanged)
     /// {a: [{start, end}], b: [...]}: stretches in metres with no sample for at least 50 m (S05).
     Q_PROPERTY(QVariant gapSpans READ gapSpans NOTIFY viewChanged)
-    /// [{x, y}] of driver A's lap in the unit square; empty without positions.
+    /// [{x, y}] of driver A's lap in the unit square, y down; empty without positions.
     Q_PROPERTY(QVariantList trackOutline READ trackOutline NOTIFY viewChanged)
     /// [{x, y, angle}] at each sector boundary; angle is the track direction in radians in the same frame.
     Q_PROPERTY(QVariantList sectorTicks READ sectorTicks NOTIFY viewChanged)
