@@ -128,12 +128,22 @@ Item {
                         }
                         return "Closing…"
                     }
+                    // After the word: the model's name, or on Failed what went wrong in words (item 11).
+                    readonly property string detail: {
+                        if (root.chat.state !== ChatBridge.State.Failed)
+                            return root.chat.modelName
+                        switch (root.chat.errorKind) {
+                        case ChatBridge.ErrorKind.ModelNotFound: return "Model file not found"
+                        case ChatBridge.ErrorKind.UnsupportedModel: return "Model not supported"
+                        case ChatBridge.ErrorKind.NotEnoughMemory: return "Not enough memory"
+                        }
+                        return "Model could not load"
+                    }
 
                     Layout.fillWidth: true
                     spacing: Theme.space6
                     Accessible.role: Accessible.StaticText
-                    Accessible.name: "Model status: " + word
-                                     + (root.chat.modelName.length > 0 ? ", " + root.chat.modelName : "")
+                    Accessible.name: "Model status: " + word + (detail.length > 0 ? ", " + detail : "")
 
                     Rectangle {
                         Layout.preferredWidth: 7
@@ -150,7 +160,7 @@ Item {
                     }
                     Label {
                         Layout.fillWidth: true
-                        text: status.word + (root.chat.modelName.length > 0 ? " · " + root.chat.modelName : "")
+                        text: status.word + (status.detail.length > 0 ? " · " + status.detail : "")
                         elide: Text.ElideRight
                         color: Theme.textSecondary
                         font.pixelSize: Theme.fontSecondary
@@ -308,9 +318,14 @@ Item {
                 anchors.margins: Theme.space16
                 visible: root.chat.state === ChatBridge.State.Failed
                          && root.chat.errorKind !== ChatBridge.ErrorKind.NotEnoughMemory
-                title: root.chat.errorKind === ChatBridge.ErrorKind.UnsupportedModel ? "This model is not supported"
-                                                                                      : "Cannot load the model"
-                body: (root.chat.errorDetail.length > 0 ? root.chat.errorDetail : root.chat.statusText)
+                // E6 by error kind: a missing file names the full path it looked at; the "regular GGUF, not a link"
+                // advice stays with the unreadable-file failure that produces it.
+                title: root.chat.errorKind === ChatBridge.ErrorKind.ModelNotFound ? "Model file not found"
+                     : root.chat.errorKind === ChatBridge.ErrorKind.UnsupportedModel ? "This model is not supported"
+                     : "Cannot load the model"
+                body: (root.chat.errorKind === ChatBridge.ErrorKind.ModelNotFound
+                       ? "No file at " + root.chat.errorDetail + "."
+                       : root.chat.errorDetail.length > 0 ? root.chat.errorDetail : root.chat.statusText)
                       + "\nRace data and charts still work without a model."
 
                 TextButton {
