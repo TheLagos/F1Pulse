@@ -205,40 +205,84 @@ Rectangle {
                 Item { Layout.fillWidth: true }
             }
 
-            // 2. Selectors (S03, S03B, S04).
+            // 2. Selectors (S03, S03B, S04), with the A ⇄ B swap beside the two driver selectors.
             ColumnLayout {
                 Layout.leftMargin: Theme.space16
                 Layout.rightMargin: 18
                 spacing: Theme.space6
 
-                SelectorRow {
-                    label: "Driver A"
-                    labelColor: Theme.driverA
+                RowLayout {
+                    Layout.fillWidth: true
+                    spacing: Theme.space6
 
-                    SelectorField {
-                        id: driverAField
+                    ColumnLayout {
                         Layout.fillWidth: true
-                        enabled: root.raceLoaded
-                        valueText: root.telemetry.driverA
-                        popup: driverAPopup
+                        spacing: Theme.space6
+
+                        SelectorRow {
+                            label: "Driver A"
+                            labelColor: Theme.driverA
+
+                            SelectorField {
+                                id: driverAField
+                                Layout.fillWidth: true
+                                enabled: root.raceLoaded
+                                valueText: root.telemetry.driverA
+                                popup: driverAPopup
+                            }
+                        }
+                        SelectorRow {
+                            label: "Driver B"
+                            labelColor: Theme.driverB
+
+                            SelectorField {
+                                id: driverBField
+                                Layout.fillWidth: true
+                                enabled: root.raceLoaded
+                                // S18B: B stays selected and is marked when it has no telemetry on this lap.
+                                valueText: root.telemetry.solo ? "None"
+                                         : root.telemetry.driverB + (root.telemetry.bMissingTelemetry ? " ⚠" : "")
+                                valueColor: root.telemetry.solo ? Theme.textSecondary : Theme.textPrimary
+                                popup: driverBPopup
+                            }
+                        }
+                    }
+
+                    // Swaps A and B on the same lap. Off in solo mode: driver A has no None.
+                    AbstractButton {
+                        id: swapButton
+
+                        Layout.preferredWidth: Theme.swapButtonWidth
+                        Layout.fillHeight: true
+                        enabled: root.raceLoaded && !root.telemetry.solo
+                        hoverEnabled: true
+                        focusPolicy: Qt.TabFocus
+                        opacity: enabled ? 1.0 : Theme.disabledOpacity
+                        Accessible.role: Accessible.Button
+                        Accessible.name: "Swap Driver A and Driver B"
+                        ToolTip.visible: hovered
+                        ToolTip.delay: 500
+                        ToolTip.text: "Swap A and B"
+                        onClicked: root.telemetry.select(root.telemetry.driverB, root.telemetry.driverA,
+                                                         root.telemetry.lap)
+
+                        background: Rectangle {
+                            radius: Theme.radiusBlock
+                            color: swapButton.hovered || swapButton.visualFocus ? Theme.hover : "transparent"
+                        }
+                        contentItem: Label {
+                            text: "⇄"
+                            rotation: 90 // the drivers sit one above the other
+                            horizontalAlignment: Text.AlignHCenter
+                            verticalAlignment: Text.AlignVCenter
+                            color: swapButton.hovered ? Theme.textPrimary : Theme.textSecondary
+                            font.pixelSize: Theme.iconSize
+                            font.weight: Theme.weightBold
+                        }
                     }
                 }
                 SelectorRow {
-                    label: "Driver B"
-                    labelColor: Theme.driverB
-
-                    SelectorField {
-                        id: driverBField
-                        Layout.fillWidth: true
-                        enabled: root.raceLoaded
-                        // S18B: B stays selected and is marked when it has no telemetry on this lap.
-                        valueText: root.telemetry.solo ? "None"
-                                 : root.telemetry.driverB + (root.telemetry.bMissingTelemetry ? " ⚠" : "")
-                        valueColor: root.telemetry.solo ? Theme.textSecondary : Theme.textPrimary
-                        popup: driverBPopup
-                    }
-                }
-                SelectorRow {
+                    Layout.rightMargin: Theme.swapButtonWidth + Theme.space6 // fields line up with the driver fields
                     label: "Lap"
                     labelColor: Theme.textPrimary
 
@@ -555,6 +599,22 @@ Rectangle {
                 { separator: true, enabled: false, text: "" }].concat(rows)
     }
 
+    // The driver lists grow past their box only to fit the longest "✓ CODE Name reason" row.
+    TextMetrics { id: nameMetrics; font.pixelSize: Theme.fontBody }
+    TextMetrics { id: reasonMetrics; font.pixelSize: Theme.fontSmall }
+    readonly property real driverListWidth: {
+        let name = 0
+        let reason = 0
+        for (const code of telemetry.drivers) {
+            nameMetrics.text = telemetry.driverNames[code] ?? ""
+            name = Math.max(name, nameMetrics.advanceWidth)
+            reasonMetrics.text = unavailableReason(code) || "is Driver B"
+            reason = Math.max(reason, reasonMetrics.advanceWidth)
+        }
+        // check 8+12, code 8+34, name 8, reason 8 + 12, popup border and scroll bar 2+8
+        return Math.ceil(20 + 42 + name + 8 + reason + 20 + 10)
+    }
+
     component DriverRow: RowLayout {
         property var row: ({})
         property color accent
@@ -597,8 +657,7 @@ Rectangle {
 
         parent: driverAField
         y: driverAField.height + Theme.space4
-        width: driverAField.width + 62
-        x: -62
+        width: Math.max(driverAField.width, root.driverListWidth)
         rows: root.driverRows(false)
         delegate: DriverRow { accent: Theme.driverA }
         onPicked: row => {
@@ -612,8 +671,7 @@ Rectangle {
 
         parent: driverBField
         y: driverBField.height + Theme.space4
-        width: driverBField.width + 62
-        x: -62
+        width: Math.max(driverBField.width, root.driverListWidth)
         rows: root.driverRows(true)
         delegate: DriverRow { accent: Theme.driverB }
         onPicked: row => {
@@ -631,8 +689,7 @@ Rectangle {
 
         parent: lapField
         y: lapField.height + Theme.space4
-        x: -62
-        width: 330
+        width: Math.max(lapField.width, 330) // S04: room for Lap, Events and Δ
         rowHeight: 30
         visibleRows: 10
         rows: root.telemetry.lapRows.map(lapRow => ({ lap: lapRow.lap, events: lapRow.events, delta: lapRow.delta,

@@ -78,4 +78,5 @@ QtObject {
     readonly property int iconButtonSize: 36
     readonly property int iconSize: 20
     readonly property int selectorHeight: 34
+    readonly property int swapButtonWidth: 24 // the A ⇄ B swap beside the driver selectors
 }
