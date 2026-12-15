@@ -2,14 +2,12 @@ import QtQuick
 import QtQuick.Controls
 import QtQuick.Layouts
 
-// Chat toggle, selectors, per-driver timing cards with gaps, telemetry summary and data warnings (TASK-007 §4.2).
+// Selectors, per-driver timing cards with gaps, telemetry summary and data warnings (TASK-007 §4.2).
 // Every value is a string formatted by TelemetryController; nothing is computed here.
 Rectangle {
     id: root
 
     required property TelemetryController telemetry
-    property bool chatOpen // shown on the chat toggle; the window owns the state
-    signal chatToggled()
 
     readonly property bool raceLoaded: telemetry.drivers.length > 0
     readonly property bool hasView: telemetry.state === TelemetryController.Ready
@@ -185,53 +183,6 @@ Rectangle {
         anchors.margins: 16
         anchors.topMargin: 12
         spacing: 8
-
-        // ---- header: panel toggles (room for a settings button beside the chat toggle) -------
-        RowLayout {
-            Layout.fillWidth: true
-            spacing: 8
-
-            Button {
-                id: chatToggle
-
-                flat: true
-                topInset: 0
-                bottomInset: 0
-                implicitHeight: 40
-                topPadding: 8
-                bottomPadding: 8
-                leftPadding: 8
-                rightPadding: 14
-                text: qsTr("Chat")
-                font.pixelSize: 15
-                highlighted: root.chatOpen
-                onClicked: root.chatToggled()
-
-                // Own content instead of icon.*: the icon is decoded at its displayed size (sourceSize is in
-                // logical pixels; Qt multiplies by the device pixel ratio) and stays sharp at any scaling.
-                contentItem: RowLayout {
-                    spacing: 8
-
-                    Image {
-                        Layout.preferredWidth: 24
-                        Layout.preferredHeight: 24
-                        source: "assets/chat_white_128.png"
-                        sourceSize: Qt.size(24, 24)
-                        fillMode: Image.PreserveAspectFit
-                        smooth: true
-                        mipmap: true
-                    }
-
-                    Label {
-                        text: chatToggle.text
-                        font: chatToggle.font
-                        color: chatToggle.highlighted ? Theme.driverA : Theme.textPrimary
-                    }
-                }
-            }
-
-            Item { Layout.fillWidth: true }
-        }
 
         // ---- selectors -----------------------------------------------------------------
         GridLayout {

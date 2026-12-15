@@ -45,8 +45,6 @@ ApplicationWindow {
             Layout.preferredWidth: 280
             Layout.fillHeight: true
             telemetry: window.telemetry
-            chatOpen: chatDrawer.visible
-            onChatToggled: chatDrawer.visible ? chatDrawer.close() : chatDrawer.open()
         }
 
         Rectangle {
@@ -55,11 +53,39 @@ ApplicationWindow {
             color: Theme.divider
         }
 
-        ChartsPanel {
+        ColumnLayout {
             Layout.fillWidth: true
             Layout.fillHeight: true
-            telemetry: window.telemetry
+            spacing: 0
+
+            TopBar {
+                id: topBar
+
+                Layout.fillWidth: true
+                telemetry: window.telemetry
+                chat: window.chat
+                openView: chatDrawer.visible ? "chat" : ""
+                onChatClicked: window.toggleChat()
+            }
+
+            ChartsPanel {
+                Layout.fillWidth: true
+                Layout.fillHeight: true
+                telemetry: window.telemetry
+            }
         }
+    }
+
+    function toggleChat() {
+        if (telemetry.state === TelemetryController.LoadingRace)
+            return
+        chatDrawer.visible ? chatDrawer.close() : chatDrawer.open()
+    }
+
+    Shortcut {
+        sequence: "Ctrl+K"
+        context: Qt.ApplicationShortcut
+        onActivated: window.toggleChat()
     }
 
     // Chat slides in over the charts; the layout never resizes. Non-modal: the uncovered charts stay
@@ -68,8 +94,9 @@ ApplicationWindow {
         id: chatDrawer
 
         edge: Qt.RightEdge
+        y: Theme.topBarHeight
         width: 320
-        height: window.height
+        height: window.height - Theme.topBarHeight
         modal: false
         dim: false
         dragMargin: 0 // no accidental swipe-open from the charts' right edge
@@ -138,7 +165,7 @@ ApplicationWindow {
     }
 
     function checkModel() {
-        if (chat.state === ChatBridge.Failed)
+        if (chat.state === ChatBridge.State.Failed)
             modelErrorDialog.open()
     }
 
