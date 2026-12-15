@@ -60,8 +60,9 @@ ApplicationWindow {
                 Layout.fillWidth: true
                 telemetry: window.telemetry
                 chat: window.chat
-                openView: chatDrawer.visible ? "chat" : ""
-                onChatClicked: window.toggleChat()
+                openView: drawer.visible ? drawer.view : ""
+                onChatClicked: window.showView("chat")
+                onSettingsClicked: window.showView("settings")
             }
 
             ChartsPanel {
@@ -74,45 +75,62 @@ ApplicationWindow {
         }
     }
 
-    function toggleChat() {
-        if (telemetry.state === TelemetryController.LoadingRace)
+    // UI-SPEC §5/§7: the other button switches the drawer's view; the active one closes the drawer.
+    function showView(view) {
+        if (view === "chat" && telemetry.state === TelemetryController.LoadingRace)
             return
-        chatDrawer.visible ? chatDrawer.close() : chatDrawer.open()
+        if (drawer.visible && drawer.view === view) {
+            drawer.close()
+            return
+        }
+        drawer.view = view
+        drawer.open()
     }
 
     // Esc order (STATES §3): an open popup or the drawer take it first; then it clears the focused sector.
     Shortcut {
         sequence: "Esc"
-        enabled: charts.focusedSector >= 0 && !chatDrawer.visible
+        enabled: charts.focusedSector >= 0 && !drawer.visible
         onActivated: charts.clearFocus()
     }
 
     Shortcut {
         sequence: "Ctrl+K"
         context: Qt.ApplicationShortcut
-        onActivated: window.toggleChat()
+        onActivated: window.showView("chat")
     }
 
-    // Chat slides in over the charts; the layout never resizes. Non-modal: the uncovered charts stay
-    // interactive. Closed by the chat toggle or Esc, not by clicks outside.
+    Shortcut {
+        sequence: "Ctrl+,"
+        context: Qt.ApplicationShortcut
+        onActivated: window.showView("settings")
+    }
+
+    // The drawer (UI-SPEC §7, STATES S09-S16): 380 px below the top bar, over the charts, non-modal, so the charts it
+    // does not cover stay usable. One view at a time: Chat or Settings. Esc closes it once no popup is open.
     Drawer {
-        id: chatDrawer
+        id: drawer
+
+        property string view: "chat"
 
         edge: Qt.RightEdge
         y: Theme.topBarHeight
-        width: 320
+        width: Theme.drawerWidth
         height: window.height - Theme.topBarHeight
         modal: false
         dim: false
-        dragMargin: 0 // no accidental swipe-open from the charts' right edge
+        interactive: false // opened and closed by the buttons and Esc only, never by a swipe
         closePolicy: Popup.CloseOnEscape
         focus: true
         padding: 0
 
-        background: Item {
-            Rectangle {
-                anchors.fill: parent
-                color: Qt.rgba(Theme.panel.r, Theme.panel.g, Theme.panel.b, 0.95)
+        background: Rectangle {
+            color: Theme.panel
+
+            Rectangle { // 1 px divider on the left
+                width: 1
+                height: parent.height
+                color: Theme.divider
             }
 
             // Takes hover, presses and wheel under the drawer so the charts beneath do not react.
@@ -124,10 +142,16 @@ ApplicationWindow {
             }
         }
 
-        contentItem: ChatPanel {
-            color: "transparent" // the drawer background supplies the panel colour
-            telemetry: window.telemetry
-            chat: window.chat
+        contentItem: StackLayout {
+            currentIndex: drawer.view === "settings" ? 1 : 0
+
+            ChatPanel {
+                color: "transparent" // the drawer background supplies the panel colour
+                telemetry: window.telemetry
+                chat: window.chat
+            }
+
+            SettingsView {}
         }
     }
 

@@ -24,7 +24,7 @@ qt_add_resources(f1_pulse_gui "fonts" PREFIX "/" FILES fonts/InterVariable.ttf f
 
 set(f1_gui_qml_files qml/Main.qml qml/Theme.qml qml/LeftPanel.qml qml/ChartsPanel.qml qml/ChatPanel.qml
     qml/TopBar.qml qml/IconButton.qml qml/GearIcon.qml qml/ValueText.qml qml/Block.qml qml/SectionLabel.qml
-    qml/SelectorField.qml qml/ListPopup.qml)
+    qml/SelectorField.qml qml/ListPopup.qml qml/SettingsView.qml)
 set_source_files_properties(qml/Theme.qml PROPERTIES QT_QML_SINGLETON_TYPE TRUE)
 # Serve every QML file from the module root so they share one implicit import.
 foreach(qml_file IN LISTS f1_gui_qml_files)
