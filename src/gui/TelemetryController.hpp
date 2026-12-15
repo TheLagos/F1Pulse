@@ -54,7 +54,7 @@ struct LapView
     ChartSeries speed;
     ChartSeries throttle;
     ChartSeries brake;
-    double lap_distance_m{0.0};
+    std::optional<double> lap_distance_m; // none when no charted series has a sample
     std::optional<std::array<double, 2>> sector_boundaries; // from A's trace and A's recorded S1, S2
     std::vector<telemetry::Span> gaps_a;
     std::vector<telemetry::Span> gaps_b;
@@ -91,7 +91,8 @@ class TelemetryController final : public QObject
     Q_PROPERTY(QVariant speedSeries READ speedSeries NOTIFY viewChanged)
     Q_PROPERTY(QVariant throttleSeries READ throttleSeries NOTIFY viewChanged)
     Q_PROPERTY(QVariant brakeSeries READ brakeSeries NOTIFY viewChanged)
-    /// The longest charted distance in metres; null without a loaded view.
+    /// The longest charted distance in metres; null without a loaded view or without any
+    /// charted sample, so QML never takes 0 as an axis range.
     Q_PROPERTY(QVariant lapDistance READ lapDistance NOTIFY viewChanged)
     /// Driver B is None: a single-driver view.
     Q_PROPERTY(bool solo READ solo NOTIFY selectionChanged)
@@ -154,7 +155,8 @@ class TelemetryController final : public QObject
     auto speedSeries() const -> QVariant;
     auto throttleSeries() const -> QVariant;
     auto brakeSeries() const -> QVariant;
-    /// Shared chart X extent in metres: the furthest kept sample of any shown series; null without a view.
+    /// Shared chart X extent in metres: the furthest kept sample of any shown series; null without a view, or
+    /// when no shown series has a sample (never 0).
     auto lapDistance() const -> QVariant;
     auto solo() const -> bool;
     auto bMissingTelemetry() const -> bool;

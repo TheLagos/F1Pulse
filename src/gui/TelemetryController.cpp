@@ -232,7 +232,7 @@ auto build_lap_view(const SessionPtr& session, const std::string& code_a, const 
             {
                 if (series && !series->distance_m.empty())
                 {
-                    view.lap_distance_m = std::max(view.lap_distance_m, series->distance_m.back());
+                    view.lap_distance_m = std::max(view.lap_distance_m.value_or(0.0), series->distance_m.back());
                 }
             }
         }
@@ -560,7 +560,7 @@ auto TelemetryController::brakeSeries() const -> QVariant
 
 auto TelemetryController::lapDistance() const -> QVariant
 {
-    return m_view ? QVariant(m_view->lap_distance_m) : QVariant{};
+    return m_view && m_view->lap_distance_m ? QVariant(*m_view->lap_distance_m) : QVariant{};
 }
 
 auto TelemetryController::solo() const -> bool

@@ -122,6 +122,7 @@ class TelemetryControllerTests final : public QObject
     void trackOutlineAndPositionsAreNormalised();
     void unavailableDriverIsListedWithItsReason();
     void driverNamesComeFromTheDriverList();
+    void lapDistanceIsNullWhenNoSeriesHasSamples();
 };
 
 void TelemetryControllerTests::loadsRaceAndShowsDefaultComparison()
@@ -681,6 +682,25 @@ void TelemetryControllerTests::driverNamesComeFromTheDriverList()
     QCOMPARE(names.value(QStringLiteral("HAM")).toString(), QStringLiteral("Hamilton"));
     QVERIFY(!names.contains(QStringLiteral("VER")));
     QCOMPARE(names.size(), 1);
+}
+
+void TelemetryControllerTests::lapDistanceIsNullWhenNoSeriesHasSamples()
+{
+    // Distances, but no speed, throttle or brake value: every chart series drops all its samples.
+    RaceDir race;
+    for (const auto* file : {"HAM/4_tel.json", "VER/4_tel.json"})
+    {
+        race.write(file, R"({"tel":{"time":[0,0.5,1],"distance":[0,20,40],"speed":[null,null,null],
+            "throttle":[null,null,null],"brake":[null,null,null]}})");
+    }
+    TelemetryController controller(race.root());
+    QTRY_COMPARE(controller.state(), State::Ready);
+    QCOMPARE(controller.lapDistance(), QVariant(40.0));
+
+    controller.select(QStringLiteral("HAM"), QStringLiteral("VER"), 4);
+    QTRY_COMPARE(controller.lap(), 4);
+    QTRY_COMPARE(controller.state(), State::Ready);
+    QVERIFY(controller.lapDistance().isNull()); // a loaded view with no charted distance: unknown, not 0
 }
 
 QTEST_GUILESS_MAIN(TelemetryControllerTests)
