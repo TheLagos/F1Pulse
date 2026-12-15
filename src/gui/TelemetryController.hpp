@@ -87,7 +87,11 @@ class TelemetryController final : public QObject
     Q_PROPERTY(int lap READ lap NOTIFY selectionChanged)
     Q_PROPERTY(QVariantList timingRows READ timingRows NOTIFY viewChanged)
     Q_PROPERTY(QVariantList summaryRows READ summaryRows NOTIFY viewChanged)
+    /// Every data warning of the view as "HAM L3 · text", B without a trace first (S18B); the badge counts them.
     Q_PROPERTY(QStringList warnings READ warnings NOTIFY viewChanged)
+    /// The same warnings for the tooltip: [{driver, items: [text]}], driver A first, a driver without warnings left
+    /// out. Texts are in words (no code names) and do not repeat the driver.
+    Q_PROPERTY(QVariantList warningGroups READ warningGroups NOTIFY viewChanged)
     Q_PROPERTY(QVariant speedSeries READ speedSeries NOTIFY viewChanged)
     Q_PROPERTY(QVariant throttleSeries READ throttleSeries NOTIFY viewChanged)
     Q_PROPERTY(QVariant brakeSeries READ brakeSeries NOTIFY viewChanged)
@@ -154,6 +158,7 @@ class TelemetryController final : public QObject
     auto timingRows() const -> QVariantList;
     auto summaryRows() const -> QVariantList;
     auto warnings() const -> QStringList;
+    auto warningGroups() const -> QVariantList;
     auto speedSeries() const -> QVariant;
     auto throttleSeries() const -> QVariant;
     auto brakeSeries() const -> QVariant;
@@ -201,6 +206,8 @@ class TelemetryController final : public QObject
     /// Publishes the loaded view: lap rows, Ready, viewChanged and the chat's comparison.
     void finishView();
     void buildLapRows();
+    /// Fills warnings() and warningGroups() from {driver, texts} in display order.
+    void setWarnings(const std::vector<std::pair<QString, QStringList>>& groups);
     /// Names the current selection {A, B, lap}: a different key starts a new chat. B is empty in solo mode.
     auto comparisonKey() const -> QString;
     /// "HAM vs VER · Lap 3", or "HAM · Lap 3" when only driver A is shown.
@@ -224,6 +231,7 @@ class TelemetryController final : public QObject
     QVariantList m_summary_rows;
     QVariantList m_lap_rows;
     QStringList m_warnings;
+    QVariantList m_warning_groups;
     bool m_closed{false};
     QThreadPool m_pool; // declared last: destroyed (and waited for) first
 };

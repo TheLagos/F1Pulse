@@ -3,6 +3,7 @@
 #include <QCoreApplication>
 #include <QDir>
 #include <QFile>
+#include <QRegularExpression>
 #include <QSignalSpy>
 #include <QTemporaryDir>
 #include <QtTest>
@@ -124,6 +125,7 @@ class TelemetryControllerTests final : public QObject
     void driverNamesComeFromTheDriverList();
     void lapDistanceIsNullWhenNoSeriesHasSamples();
     void finalLapCarriesAFinishEvent();
+    void warningGroupsAreReadableAndByDriver();
 };
 
 void TelemetryControllerTests::loadsRaceAndShowsDefaultComparison()
@@ -751,6 +753,62 @@ void TelemetryControllerTests::finalLapCarriesAFinishEvent()
     TelemetryController controller(race.root());
     QTRY_COMPARE(controller.state(), State::Ready);
     QCOMPARE(kinds(row(controller.lapRows(), 1)), QStringList{QStringLiteral("PitIn:VER")});
+}
+
+// S18B: the warnings tooltip lists each driver's warnings under the driver, in words rather than code names.
+void TelemetryControllerTests::warningGroupsAreReadableAndByDriver()
+{
+    const auto groups_of = [](const TelemetryController& controller)
+    {
+        QList<std::pair<QString, QStringList>> result;
+        for (const auto& group : controller.warningGroups())
+        {
+            const auto map = group.toMap();
+            result.append(
+                {map.value(QStringLiteral("driver")).toString(), map.value(QStringLiteral("items")).toStringList()});
+        }
+        return result;
+    };
+    const QRegularExpression code_name(QStringLiteral("[a-z][A-Z]")); // SamplingGap, InsufficientCoverage, ...
+
+    RaceDir race;
+    // HAM's lap 3 is deleted; the short test trace covers little of either lap.
+    race.write("session_laptimes.json", R"({
+        "drv":["HAM","HAM","VER","VER"],"lap":[3,4,3,4],"time":[90,91,92,93],
+        "s1":[29,30,31,31],"s2":[36,36,36,37],"s3":[25,25,25,25],
+        "del":[true,false,false,false],"pin":["None","None","None","None"],"pout":[null,null,null,null]
+    })");
+    QVERIFY(QFile::remove(QString::fromStdWString((race.root() / "VER" / "4_tel.json").wstring())));
+    {
+        TelemetryController controller(race.root());
+        QTRY_COMPARE(controller.state(), State::Ready);
+        const auto groups = groups_of(controller);
+        QCOMPARE(groups.size(), 2);
+        QCOMPARE(groups.at(0).first, QStringLiteral("HAM")); // driver A first
+        QCOMPARE(groups.at(1).first, QStringLiteral("VER"));
+        QVERIFY(groups.at(0).second.contains(QStringLiteral("Lap time not clean (deleted, pit or missing)")));
+        qsizetype items = 0;
+        for (const auto& [driver, texts] : groups)
+        {
+            QVERIFY(!texts.isEmpty());
+            for (const auto& text : texts)
+            {
+                QVERIFY2(!text.contains(code_name), qPrintable(text));
+                QVERIFY2(!text.startsWith(driver), qPrintable(text)); // the group already names the driver
+            }
+            items += texts.size();
+        }
+        QCOMPARE(items, controller.warnings().size()); // the badge counts the same warnings
+
+        // E3: driver B without a trace is one sentence in B's group, after A's.
+        controller.select(QStringLiteral("HAM"), QStringLiteral("VER"), 4);
+        QTRY_COMPARE(controller.state(), State::Ready);
+        QVERIFY(controller.bMissingTelemetry());
+        const auto missing = groups_of(controller);
+        QCOMPARE(missing.last().first, QStringLiteral("VER"));
+        QCOMPARE(missing.last().second,
+                 QStringList{QStringLiteral("No telemetry on lap 4. Showing HAM only. Pick another lap to compare.")});
+    }
 }
 
 QTEST_GUILESS_MAIN(TelemetryControllerTests)
