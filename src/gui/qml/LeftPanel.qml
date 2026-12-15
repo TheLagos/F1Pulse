@@ -162,7 +162,7 @@ Rectangle {
             width: scroll.availableWidth
             spacing: Theme.space20
 
-            // 1. Brand row: "F1Pulse" and the version pill (Δ1, no logo).
+            // 1. Brand row: the Duel logo (28 px, owner's artwork), "F1Pulse" and the version pill.
             RowLayout {
                 Layout.topMargin: 14 // panel padding
                 Layout.leftMargin: Theme.space16
@@ -170,6 +170,15 @@ Rectangle {
                 Layout.preferredHeight: 36
                 spacing: Theme.space8
 
+                Image {
+                    Layout.preferredWidth: 28
+                    Layout.preferredHeight: 28
+                    source: "assets/logo.svg"
+                    sourceSize: Qt.size(28, 28)
+                    fillMode: Image.PreserveAspectFit
+                    smooth: true
+                    Accessible.ignored: true
+                }
                 Label {
                     text: "F1Pulse"
                     color: Theme.textPrimary

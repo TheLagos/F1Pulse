@@ -1,17 +1,18 @@
 import QtQuick
 import QtQuick.Controls
+import QtQuick.Effects
 
 // 36 px icon-only button (UI-SPEC §5): rest, hover, active (its drawer view is open) and disabled, a tooltip that
 // names the shortcut after 500 ms, and an optional 7 px status dot (STATES Δ2).
 AbstractButton {
     id: control
 
-    property url iconSource // a white-on-transparent PNG; empty uses the icon slot's own content
+    property url iconSource // a white-on-transparent SVG, tinted with iconColor
+    property color iconColor: Theme.textPrimary
     property string toolTipText
     property bool active
     property color dotColor: "transparent"
     property bool showDot: false
-    default property alias iconContent: iconSlot.data
 
     implicitWidth: Theme.iconButtonSize
     implicitHeight: Theme.iconButtonSize
@@ -41,7 +42,7 @@ AbstractButton {
 
     contentItem: Item {
         Image {
-            visible: control.iconSource.toString().length > 0
+            id: icon
             anchors.centerIn: parent
             width: Theme.iconSize
             height: Theme.iconSize
@@ -49,13 +50,13 @@ AbstractButton {
             sourceSize: Qt.size(Theme.iconSize, Theme.iconSize)
             fillMode: Image.PreserveAspectFit
             smooth: true
-            mipmap: true
+            visible: false // drawn through the tint below
         }
-        Item {
-            id: iconSlot
-            anchors.centerIn: parent
-            width: Theme.iconSize
-            height: Theme.iconSize
+        MultiEffect {
+            anchors.fill: icon
+            source: icon
+            colorization: 1.0
+            colorizationColor: control.iconColor
         }
     }
 

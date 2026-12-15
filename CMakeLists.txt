@@ -68,7 +68,7 @@ endif()
 # and friends stay off for every other target.
 # ---------------------------------------------------------------------------
 if(F1_BUILD_GUI)
-    find_package(Qt6 6.8 REQUIRED COMPONENTS Quick QuickControls2 Concurrent Test)
+    find_package(Qt6 6.8 REQUIRED COMPONENTS Quick QuickControls2 Svg Concurrent Test)
 endif()
 
 add_subdirectory(src)

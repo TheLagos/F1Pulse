@@ -76,7 +76,7 @@ Rectangle {
             IconButton {
                 id: chatButton
 
-                iconSource: "assets/chat_white_128.png"
+                iconSource: "assets/chat.svg"
                 toolTipText: "Chat (Ctrl+K)"
                 active: root.openView === "chat"
                 // S01: no chat until the race has loaded; settings stays available.
@@ -86,11 +86,10 @@ Rectangle {
                 onClicked: root.chatClicked()
             }
             IconButton {
+                iconSource: "assets/settings.svg"
                 toolTipText: "Settings (Ctrl+,)"
                 active: root.openView === "settings"
                 onClicked: root.settingsClicked()
-
-                GearIcon {}
             }
         }
     }

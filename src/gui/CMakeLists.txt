@@ -23,7 +23,7 @@ qt_add_resources(f1_pulse_gui "app_icon" PREFIX "/" FILES assets/app_icon_1024.p
 qt_add_resources(f1_pulse_gui "fonts" PREFIX "/" FILES fonts/InterVariable.ttf fonts/OFL.txt)
 
 set(f1_gui_qml_files qml/Main.qml qml/Theme.qml qml/LeftPanel.qml qml/ChartsPanel.qml qml/ChatView.qml
-    qml/TopBar.qml qml/IconButton.qml qml/GearIcon.qml qml/ValueText.qml qml/Block.qml qml/SectionLabel.qml
+    qml/TopBar.qml qml/IconButton.qml qml/ValueText.qml qml/Block.qml qml/SectionLabel.qml
     qml/SelectorField.qml qml/ListPopup.qml qml/SettingsView.qml qml/TextButton.qml
     qml/InlineCard.qml qml/ContextSheet.qml qml/Clipboard.qml qml/LinkButton.qml)
 set_source_files_properties(qml/Theme.qml PROPERTIES QT_QML_SINGLETON_TYPE TRUE)
@@ -33,8 +33,9 @@ foreach(qml_file IN LISTS f1_gui_qml_files)
     set_source_files_properties(${qml_file} PROPERTIES QT_RESOURCE_ALIAS ${qml_name})
 endforeach()
 
-# Images ship inside the executable, served as assets/<name> next to the QML files.
-set(f1_gui_assets qml/assets/chat_white_128.png)
+# Images ship inside the executable, served as assets/<name> next to the QML files. The SVGs are drawn by the
+# qsvg image plugin (Qt6::Svg), which windeployqt copies next to the executable.
+set(f1_gui_assets qml/assets/chat.svg qml/assets/settings.svg qml/assets/logo.svg)
 foreach(asset IN LISTS f1_gui_assets)
     get_filename_component(asset_name "${asset}" NAME)
     set_source_files_properties(${asset} PROPERTIES QT_RESOURCE_ALIAS assets/${asset_name})
@@ -50,7 +51,7 @@ qt_add_qml_module(f1_pulse_gui
 
 target_compile_features(f1_pulse_gui PRIVATE cxx_std_23)
 target_link_libraries(f1_pulse_gui PRIVATE
-    Qt6::Quick Qt6::QuickControls2 f1_gui_core f1::ai f1::config f1_warnings)
+    Qt6::Quick Qt6::QuickControls2 Qt6::Svg f1_gui_core f1::ai f1::config f1_warnings)
 target_compile_definitions(f1_pulse_gui PRIVATE
     F1_DEFAULT_MODEL_DIR="${PROJECT_SOURCE_DIR}/model"
     F1_DEFAULT_RACE_DIR="${PROJECT_SOURCE_DIR}/data/raw/tracinginsights/2024/British Grand Prix/Race")
