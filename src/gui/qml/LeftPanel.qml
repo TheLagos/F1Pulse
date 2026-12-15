@@ -658,16 +658,14 @@ Rectangle {
     }
 
     // The driver lists grow past their box only to fit the longest "✓ CODE Name reason" row.
-    TextMetrics { id: nameMetrics; font.pixelSize: Theme.fontBody }
-    TextMetrics { id: reasonMetrics; font.pixelSize: Theme.fontSmall }
+    FontMetrics { id: nameMetrics; font.pixelSize: Theme.fontBody }
+    FontMetrics { id: reasonMetrics; font.pixelSize: Theme.fontSmall }
     readonly property real driverListWidth: {
         let name = 0
         let reason = 0
         for (const code of telemetry.drivers) {
-            nameMetrics.text = telemetry.driverNames[code] ?? ""
-            name = Math.max(name, nameMetrics.advanceWidth)
-            reasonMetrics.text = unavailableReason(code) || "is Driver B"
-            reason = Math.max(reason, reasonMetrics.advanceWidth)
+            name = Math.max(name, nameMetrics.advanceWidth(telemetry.driverNames[code] ?? ""))
+            reason = Math.max(reason, reasonMetrics.advanceWidth(unavailableReason(code) || "is Driver B"))
         }
         // check 8+12, code 8+34, name 8, reason 8 + 12, popup border and scroll bar 2+8
         return Math.ceil(20 + 42 + name + 8 + reason + 20 + 10)
