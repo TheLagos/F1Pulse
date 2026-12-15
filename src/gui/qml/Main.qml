@@ -42,15 +42,9 @@ ApplicationWindow {
         spacing: 0
 
         LeftPanel {
-            Layout.preferredWidth: 280
+            Layout.preferredWidth: Theme.leftPanelWidth
             Layout.fillHeight: true
             telemetry: window.telemetry
-        }
-
-        Rectangle {
-            Layout.preferredWidth: 1
-            Layout.fillHeight: true
-            color: Theme.divider
         }
 
         ColumnLayout {
