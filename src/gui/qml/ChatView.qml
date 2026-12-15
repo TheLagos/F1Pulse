@@ -17,7 +17,9 @@ Item {
     readonly property bool ready: chat.state === ChatBridge.State.Ready
     readonly property bool busy: chat.state === ChatBridge.State.Busy
     readonly property bool canAsk: ready && chat.hasContext
-    readonly property bool modelUp: ready || busy // a model is loaded; the conversation is shown
+    // A model is loaded and the conversation is shown; it stays shown behind the S20 closing scrim.
+    readonly property bool modelUp: ready || busy || (chat.state === ChatBridge.State.Closing && upBeforeClose)
+    property bool upBeforeClose: false
     readonly property int messageCount: chat.messages ? messageList.count : 0
 
     property string lastQuestion   // asked again by the Retry of an Error or Empty card
@@ -74,6 +76,9 @@ Item {
         }
 
         function onStateChanged() {
+            const state = root.chat.state
+            if (state !== ChatBridge.State.Closing)
+                root.upBeforeClose = state === ChatBridge.State.Ready || state === ChatBridge.State.Busy
             root.slowLoad = false
             if (root.chat.state === ChatBridge.State.Loading)
                 slowTimer.restart()
@@ -714,7 +719,7 @@ Item {
                     TextArea {
                         id: composer
 
-                        enabled: root.chat.hasContext && root.modelUp
+                        enabled: root.chat.hasContext && (root.ready || root.busy)
                         placeholderText: {
                             switch (root.chat.state) {
                             case ChatBridge.State.Loading: return "Model is loading…"

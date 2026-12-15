@@ -231,43 +231,171 @@ ApplicationWindow {
         }
     }
 
-    // Missing or invalid data and model files are reported here, never by exiting silently.
-    component ErrorDialog: Dialog {
-        id: dialog
+    // S19 (E1): the race data could not be loaded. The card covers the chart column; the left panel keeps its
+    // placeholders. D-f: no Retry and no Open folder in v0.2; the user places the files and restarts.
+    Rectangle {
+        x: Theme.leftPanelWidth
+        y: Theme.topBarHeight
+        width: window.width - Theme.leftPanelWidth
+        height: window.height - Theme.topBarHeight
+        visible: window.telemetry.state === TelemetryController.RaceError
+        color: Theme.window
 
-        property string message
+        MouseArea { anchors.fill: parent; hoverEnabled: true } // the charts beneath do not react
 
-        anchors.centerIn: parent
-        width: Math.min(560, window.width - 64)
-        modal: true
-        standardButtons: Dialog.Ok
+        Rectangle {
+            anchors.centerIn: parent
+            width: Math.min(640, parent.width - 2 * Theme.space24)
+            implicitHeight: errorColumn.implicitHeight + 2 * Theme.space24
+            radius: Theme.radiusBlock
+            color: Theme.panel
+            border.width: 1
+            border.color: Theme.divider
 
-        Label {
-            width: dialog.availableWidth
-            text: dialog.message
-            wrapMode: Text.Wrap
-            textFormat: Text.PlainText
-            color: Theme.textPrimary
+            ColumnLayout {
+                id: errorColumn
+
+                anchors.fill: parent
+                anchors.margins: Theme.space24
+                spacing: Theme.space12
+
+                RowLayout {
+                    spacing: Theme.space12
+
+                    Rectangle { // the "!" mark, drawn: no icon font
+                        Layout.preferredWidth: 22
+                        Layout.preferredHeight: 22
+                        radius: 11
+                        color: "transparent"
+                        border.width: 2
+                        border.color: Theme.deltaLoss
+
+                        Label {
+                            anchors.centerIn: parent
+                            text: "!"
+                            color: Theme.deltaLoss
+                            font.pixelSize: Theme.fontBody
+                            font.weight: Theme.weightBold
+                        }
+                    }
+                    Label {
+                        text: "Telemetry data not found"
+                        color: Theme.textPrimary
+                        font.pixelSize: Theme.fontTitle
+                        font.weight: Theme.weightSemiBold
+                        Accessible.role: Accessible.Heading
+                    }
+                }
+                Label {
+                    Layout.fillWidth: true
+                    wrapMode: Text.Wrap
+                    text: "F1Pulse needs the 2024 British GP race files. Nothing was loaded, so charts and chat are off."
+                    color: Theme.textSecondary
+                    font.pixelSize: Theme.fontBody
+                }
+                Rectangle { // the loader's own words: the folder it looked in and what was missing
+                    Layout.fillWidth: true
+                    implicitHeight: detail.implicitHeight + 2 * Theme.space12
+                    radius: Theme.radiusBlock
+                    color: Theme.window
+
+                    Label {
+                        id: detail
+
+                        anchors.fill: parent
+                        anchors.margins: Theme.space12
+                        wrapMode: Text.WrapAnywhere
+                        textFormat: Text.PlainText
+                        text: window.telemetry.errorText
+                        color: Theme.textSecondary
+                        font.family: Theme.monoFamily
+                        font.pixelSize: Theme.fontSecondary
+                    }
+                }
+                Label {
+                    Layout.fillWidth: true
+                    wrapMode: Text.Wrap
+                    text: "Place the race files in that folder and restart F1Pulse."
+                    color: Theme.textSecondary
+                    font.pixelSize: Theme.fontSecondary
+                }
+            }
         }
     }
 
-    ErrorDialog {
-        id: raceErrorDialog
-        title: "Cannot load the race data"
-        message: window.telemetry.errorText
+    // Exit (STATES S20, S20B; E15, E16). The first close request is refused while ChatBridge stops the answer or
+    // waits for the model load; closeReady() then quits. A second close while closing does nothing.
+    // aboutToQuit -> shutdown() in main.cpp stays as the fallback.
+    property bool closing: false
+    property bool closeDone: false
+    property bool closeWaitsForLoad: false
+
+    onClosing: close => {
+        if (closeDone)
+            return
+        close.accepted = false
+        if (closing)
+            return
+        closing = true
+        closeWaitsForLoad = chat.state === ChatBridge.State.Loading
+        closeScrim.open()
+        // Let the scrim paint first: stopping an answer joins the worker on this thread.
+        closeDelay.start()
     }
 
-    function checkRace() {
-        if (telemetry.state === TelemetryController.RaceError)
-            raceErrorDialog.open()
+    Timer {
+        id: closeDelay
+        interval: 50
+        onTriggered: window.chat.requestClose()
     }
 
     Connections {
-        target: window.telemetry
-        function onStateChanged() { window.checkRace() }
+        target: window.chat
+        function onCloseReady() {
+            window.closeDone = true
+            Qt.quit()
+        }
     }
 
-    Component.onCompleted: {
-        checkRace()
+    // A modal popup, so it also covers the drawer and blocks every input.
+    Popup {
+        id: closeScrim
+
+        anchors.centerIn: Overlay.overlay
+        modal: true
+        dim: true
+        closePolicy: Popup.NoAutoClose
+        padding: Theme.space24
+        width: Math.min(window.closeWaitsForLoad ? 520 : 420, window.width - 64)
+        Overlay.modal: Rectangle { color: Theme.scrim }
+
+        background: Rectangle {
+            radius: Theme.radiusBlock
+            color: Theme.panel
+            border.width: 1
+            border.color: Theme.divider
+        }
+
+        contentItem: ColumnLayout {
+            spacing: Theme.space8
+
+            Label {
+                Layout.alignment: Qt.AlignHCenter
+                text: "Closing…"
+                color: Theme.textPrimary
+                font.pixelSize: Theme.fontTitle
+                font.weight: Theme.weightSemiBold
+            }
+            Label {
+                Layout.fillWidth: true
+                horizontalAlignment: Text.AlignHCenter
+                wrapMode: Text.Wrap
+                text: window.closeWaitsForLoad
+                      ? "Waiting for the model to finish loading before it can be unloaded. This can take up to 15 s."
+                      : "Stopping the answer and unloading the model"
+                color: Theme.textSecondary
+                font.pixelSize: Theme.fontBody
+            }
+        }
     }
 }

@@ -305,14 +305,13 @@ Rectangle {
                 wrapMode: Text.Wrap
                 textFormat: Text.PlainText
                 font.pixelSize: Theme.fontBody
-                color: root.telemetry.state === TelemetryController.LapError
-                       || root.telemetry.state === TelemetryController.RaceError ? Theme.deltaLoss
-                                                                                 : Theme.textSecondary
+                color: root.telemetry.state === TelemetryController.LapError ? Theme.deltaLoss : Theme.textSecondary
                 text: {
                     switch (root.telemetry.state) {
                     case TelemetryController.LoadingRace: return "Loading telemetry…"
                     case TelemetryController.LoadingLap: return "Loading lap " + root.telemetry.lap + "…"
                     case TelemetryController.Ready:
+                    case TelemetryController.RaceError: // S19: the card in the chart column says it
                     case TelemetryController.Closed: return ""
                     default: return root.telemetry.errorText
                     }
@@ -321,7 +320,8 @@ Rectangle {
 
             // S01: skeleton blocks while the race loads.
             Repeater {
-                model: root.telemetry.state === TelemetryController.LoadingRace ? [120, 96, 132] : []
+                model: root.telemetry.state === TelemetryController.LoadingRace
+                       || root.telemetry.state === TelemetryController.RaceError ? [120, 96, 132] : []
 
                 Rectangle {
                     id: skeleton

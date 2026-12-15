@@ -48,6 +48,7 @@ QtObject {
     readonly property int fontLapTime: 20   // timing cards, 700 for the faster lap, else 500
     readonly property int fontBrand: 16     // "F1Pulse", weight 700
     readonly property int fontBody: 13      // table values, chat text, selectors
+    readonly property string monoFamily: Qt.platform.os === "windows" ? "Consolas" : "monospace" // S19 detail block
     readonly property int fontSecondary: 12 // captions, chart titles (600), readouts
     readonly property int fontSection: 12  // section labels, weight 700, all caps
     readonly property int fontSmall: 11     // column heads, axis and lane labels
