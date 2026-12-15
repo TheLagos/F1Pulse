@@ -28,6 +28,8 @@ QtObject {
     readonly property color warningFill: withAlpha(warning, 0.10)    // warning badge and gap band fill
     readonly property color warningOutline: withAlpha(warning, 0.45) // warning badge and gap band outline
     readonly property color scrim: withAlpha(window, 0.70)           // closing and blocking states
+    readonly property color errorFill: withAlpha(deltaLoss, 0.08)     // inline error cards in the chat
+    readonly property color errorOutline: withAlpha(deltaLoss, 0.45)  // their outline
 
     readonly property real traceFillAlpha: 0.12 // area under the speed trace, in the driver colour
     readonly property real brakeBarAlpha: 0.85  // brake lane bars, in the driver colour

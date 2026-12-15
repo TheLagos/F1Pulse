@@ -22,9 +22,10 @@ qt_add_resources(f1_pulse_gui "app_icon" PREFIX "/" FILES assets/app_icon_1024.p
 # Inter (SIL OFL 1.1, Cyrillic included) with its licence, loaded by main.cpp as the application font.
 qt_add_resources(f1_pulse_gui "fonts" PREFIX "/" FILES fonts/InterVariable.ttf fonts/OFL.txt)
 
-set(f1_gui_qml_files qml/Main.qml qml/Theme.qml qml/LeftPanel.qml qml/ChartsPanel.qml qml/ChatPanel.qml
+set(f1_gui_qml_files qml/Main.qml qml/Theme.qml qml/LeftPanel.qml qml/ChartsPanel.qml qml/ChatView.qml
     qml/TopBar.qml qml/IconButton.qml qml/GearIcon.qml qml/ValueText.qml qml/Block.qml qml/SectionLabel.qml
-    qml/SelectorField.qml qml/ListPopup.qml qml/SettingsView.qml)
+    qml/SelectorField.qml qml/ListPopup.qml qml/SettingsView.qml qml/TextButton.qml
+    qml/InlineCard.qml qml/ContextSheet.qml qml/Clipboard.qml qml/LinkButton.qml)
 set_source_files_properties(qml/Theme.qml PROPERTIES QT_QML_SINGLETON_TYPE TRUE)
 # Serve every QML file from the module root so they share one implicit import.
 foreach(qml_file IN LISTS f1_gui_qml_files)

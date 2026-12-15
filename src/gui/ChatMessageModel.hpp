@@ -11,8 +11,9 @@
 namespace f1_pulse::gui
 {
 /// The chat's messages for QML (TASK-008 K6): the user's questions and the assistant's answers, in order.
-/// Lives on the GUI thread; only ChatBridge changes it.
-class ChatMessageModel final : public QAbstractListModel
+/// Lives on the GUI thread; only ChatBridge changes it. Not final: the QML registration of its enums
+/// (QmlTypes.hpp) instantiates a wrapper type that derives from it, even though QML cannot create one.
+class ChatMessageModel : public QAbstractListModel
 {
     Q_OBJECT
 

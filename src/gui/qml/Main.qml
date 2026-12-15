@@ -13,7 +13,7 @@ ApplicationWindow {
     minimumWidth: Theme.windowMinWidth
     minimumHeight: Theme.windowMinHeight
     visible: true
-    title: qsTr("F1Pulse")
+    title: "F1Pulse"
     color: Theme.window
 
     // Basic style: controls take their colours from this palette, popups and tooltips included.
@@ -85,6 +85,8 @@ ApplicationWindow {
         }
         drawer.view = view
         drawer.open()
+        if (view === "chat")
+            chatView.focusComposer()
     }
 
     // Esc order (STATES §3): an open popup or the drawer take it first; then it clears the focused sector.
@@ -145,10 +147,12 @@ ApplicationWindow {
         contentItem: StackLayout {
             currentIndex: drawer.view === "settings" ? 1 : 0
 
-            ChatPanel {
-                color: "transparent" // the drawer background supplies the panel colour
+            ChatView {
+                id: chatView
+
                 telemetry: window.telemetry
                 chat: window.chat
+                onChooseModel: window.showView("settings")
             }
 
             SettingsView {}
@@ -177,15 +181,8 @@ ApplicationWindow {
 
     ErrorDialog {
         id: raceErrorDialog
-        title: qsTr("Cannot load the race data")
+        title: "Cannot load the race data"
         message: window.telemetry.errorText
-    }
-
-    ErrorDialog {
-        id: modelErrorDialog
-        title: qsTr("Cannot load the model")
-        message: window.chat.statusText + "\n\n"
-                 + qsTr("Place Llama-3.2-3B-Instruct-Q4_K_M.gguf in the model folder of the repository, or start the app with a GGUF path: f1_pulse_gui <model.gguf>. Race data and charts still work without a model.")
     }
 
     function checkRace() {
@@ -193,23 +190,12 @@ ApplicationWindow {
             raceErrorDialog.open()
     }
 
-    function checkModel() {
-        if (chat.state === ChatBridge.State.Failed)
-            modelErrorDialog.open()
-    }
-
     Connections {
         target: window.telemetry
         function onStateChanged() { window.checkRace() }
     }
 
-    Connections {
-        target: window.chat
-        function onStateChanged() { window.checkModel() }
-    }
-
     Component.onCompleted: {
         checkRace()
-        checkModel()
     }
 }

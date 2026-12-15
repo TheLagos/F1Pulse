@@ -1,6 +1,7 @@
 #pragma once
 
 #include "gui/ChatBridge.hpp"
+#include "gui/ChatMessageModel.hpp"
 #include "gui/TelemetryController.hpp"
 
 #include <QObject>
@@ -16,6 +17,14 @@ struct ChatBridgeForeign
     QML_FOREIGN(f1_pulse::gui::ChatBridge)
     QML_NAMED_ELEMENT(ChatBridge)
     QML_UNCREATABLE("Created by main.cpp")
+};
+
+struct ChatMessageModelForeign
+{
+    Q_GADGET
+    QML_FOREIGN(f1_pulse::gui::ChatMessageModel)
+    QML_NAMED_ELEMENT(ChatMessageModel)
+    QML_UNCREATABLE("Owned by ChatBridge")
 };
 
 struct TelemetryControllerForeign
