@@ -57,7 +57,8 @@ class ChatBridge final : public QObject
     /// For NotEnoughMemory: formatted sizes such as "4.25 GiB"; otherwise null.
     Q_PROPERTY(QVariant requiredRam READ requiredRam NOTIFY errorChanged)
     Q_PROPERTY(QVariant availableRam READ availableRam NOTIFY errorChanged)
-    /// True after requestClose() during a load: the window waits for llama.cpp to finish loading (E16).
+    /// Closing in progress: set by requestClose() during a load, while the window waits for llama.cpp to finish
+    /// loading (E16), and never cleared, so it stays true after the close. (Rename planned for branch 2.)
     Q_PROPERTY(bool closingWaitsForLoad READ closingWaitsForLoad NOTIFY closingWaitsForLoadChanged)
     Q_PROPERTY(QString liveAnswer READ liveAnswer NOTIFY liveAnswerChanged)
     /// False while no comparison is selected (e.g. a lap is loading): the chat input stays disabled.
@@ -166,7 +167,8 @@ class ChatBridge final : public QObject
 
     /// Closes without blocking the GUI thread: during a load, waits for its result (closingWaitsForLoad), then
     /// shuts down; otherwise shuts down at once. Emits closeReady() once, when nothing is running any more; a
-    /// repeated call while waiting for the load, or after the close, does nothing.
+    /// repeated call while waiting for the load does nothing. After shutdown() (also an external one) it only
+    /// reports closeReady, if not reported yet.
     Q_INVOKABLE void requestClose();
 
     /// Idempotent: closes admission, cancels, joins the loader thread, joins the inference worker, then releases

@@ -545,6 +545,8 @@ void TelemetryControllerTests::driverBWithoutTraceLooksSolo()
     QSignalSpy comparisons(&controller, &TelemetryController::comparisonChanged);
 
     controller.select(QStringLiteral("HAM"), QStringLiteral("VER"), 4);
+    const auto loading_rows = controller.lapRows(); // built before the lap loads
+    QCOMPARE(controller.state(), State::LoadingLap);
     QTRY_COMPARE(controller.state(), State::Ready);
     QVERIFY(controller.bMissingTelemetry());
     QVERIFY(!controller.solo());
@@ -558,7 +560,7 @@ void TelemetryControllerTests::driverBWithoutTraceLooksSolo()
     QVERIFY(context.mode == f1_pulse::assistant::ContextMode::Solo);
     QCOMPARE(context.key, QStringLiteral("HAM|VER|4"));
 
-    // The lap list has the solo shape too: no B deltas, no B-only events, no B table warnings.
+    // Only the selected lap's row hides B; the other rows keep B's delta, events and table warnings.
     const auto event_drivers = [](const QVariantMap& lap_row)
     {
         QStringList result;
@@ -568,15 +570,23 @@ void TelemetryControllerTests::driverBWithoutTraceLooksSolo()
         }
         return result;
     };
-    const auto missing_rows = controller.lapRows();
-    QCOMPARE(missing_rows.size(), 2);
-    for (const auto& lap_row : missing_rows)
+    const auto rows = controller.lapRows();
+    QCOMPARE(rows.size(), 2);
+    const auto selected = row(rows, 1); // lap 4: VER has no trace
+    QCOMPARE(selected.value(QStringLiteral("lap")).toInt(), 4);
+    QVERIFY(selected.value(QStringLiteral("delta")).isNull());
+    QCOMPARE(selected.value(QStringLiteral("sign")).toInt(), 0);
+    QVERIFY(!event_drivers(selected).contains(QStringLiteral("VER"))); // VER's pit-in is hidden here
+    QCOMPARE(selected.value(QStringLiteral("warnings")), QVariant(static_cast<int>(controller.warnings().size())));
+    const auto other = row(rows, 0); // lap 3: from the timing data, B included
+    QCOMPARE(other.value(QStringLiteral("delta")).toString(), QStringLiteral("-2.000"));
+    QCOMPARE(other.value(QStringLiteral("warnings")), QVariant(1)); // VER's deleted lap 3
+    // Every row has the same keys, and the other rows are the same while loading and once loaded.
+    for (const auto& lap_row : rows)
     {
-        QVERIFY(lap_row.toMap().value(QStringLiteral("delta")).isNull());
-        QCOMPARE(lap_row.toMap().value(QStringLiteral("sign")).toInt(), 0);
-        QVERIFY(!event_drivers(lap_row.toMap()).contains(QStringLiteral("VER")));
+        QCOMPARE(lap_row.toMap().keys(), row(loading_rows, 0).keys());
     }
-    QCOMPARE(row(missing_rows, 0).value(QStringLiteral("warnings")), QVariant(0)); // VER's deleted lap 3 is not counted
+    QCOMPARE(row(loading_rows, 0), other);
 
     controller.select(QStringLiteral("HAM"), QStringLiteral("VER"), 3);
     QTRY_COMPARE(controller.state(), State::Ready);

@@ -100,7 +100,9 @@ class TelemetryController final : public QObject
     Q_PROPERTY(QVariantList unavailableDrivers READ unavailableDrivers NOTIFY raceChanged)
     /// One row per lap of driver A: {lap, events: [{kind, driver|null}], delta|null, sign, warnings|null} (S04).
     /// warnings is a count (0 included), null only for a lap with no loaded view and no shared-table row for A.
-    /// Solo, or B without a trace (bMissingTelemetry), gives A's rows only: no B deltas, events or warnings.
+    /// Every row has the same keys. Solo: no B delta, events or warnings on any row. B without a trace
+    /// (bMissingTelemetry): only the loaded lap's row hides B; the other rows keep B from the timing data, and are
+    /// the same while the lap loads and once it is loaded.
     Q_PROPERTY(QVariantList lapRows READ lapRows NOTIFY viewChanged)
     /// null, or {boundaries: [m, m], sectors: [{label, value|null, text|null, sign}] x 3}.
     Q_PROPERTY(QVariant sectorBar READ sectorBar NOTIFY viewChanged)
@@ -149,7 +151,7 @@ class TelemetryController final : public QObject
     auto speedSeries() const -> QVariant;
     auto throttleSeries() const -> QVariant;
     auto brakeSeries() const -> QVariant;
-    /// Shared chart X extent in metres: the furthest kept sample of any shown series; 0 without a view.
+    /// Shared chart X extent in metres: the furthest kept sample of any shown series; null without a view.
     auto lapDistance() const -> QVariant;
     auto solo() const -> bool;
     auto bMissingTelemetry() const -> bool;

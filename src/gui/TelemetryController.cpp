@@ -907,10 +907,10 @@ void TelemetryController::buildLapRows()
     }
     const auto code_a = m_driver_a.toStdString();
     const auto code_b = m_driver_b.toStdString();
-    // S18B: a view whose B has no trace shows A only, so its lap list has the solo shape too.
-    const bool single = solo() || (m_view && m_view->b_missing_telemetry);
     for (const int lap : m_session->lap_numbers(code_a))
     {
+        // S18B: B without a trace hides B on the loaded lap's row only; other rows keep B from the timing data.
+        const bool single = solo() || (lap == m_lap && m_view && m_view->b_missing_telemetry);
         QVariantList events;
         for (const auto& event : telemetry::lap_events(*m_session, lap))
         {

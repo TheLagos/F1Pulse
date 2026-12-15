@@ -243,11 +243,13 @@ class ChatBridgeTests final : public QObject
     void requestCloseWhileLoadingWaitsForTheLoad();
     void requestCloseWhenReadyClosesAtOnce();
     void repeatedRequestCloseWhileLoadingDoesNotBlock();
+    void requestCloseAfterShutdownDuringLoadReportsOnce();
     void multiTurnKeepsEarlierTurnsInThePrompt();
     void newChatClearsAndStopsARunningAnswer();
     void comparisonChangeClearsTheChatButAReloadOfTheSameDoesNot();
     void promptOverflowIsAnInlineErrorAndKeepsTheChat();
     void staleOverflowIsDroppedAfterNewChatOrComparison();
+    void pendingOverflowIsDroppedAfterANewerQuestion();
     void engineOverflowCanBeRetriedWithoutOlderTurns();
     void emptyAnswerIsAnInlineErrorAndNotRemembered();
     void stoppedAnswerIsMarkedAndNotRemembered();
@@ -787,6 +789,38 @@ void ChatBridgeTests::requestCloseWhenReadyClosesAtOnce()
     QVERIFY(!bridge.closingWaitsForLoad());
     QVERIFY(probe->destroyed.load());
     QCOMPARE(bridge.state(), ChatBridge::State::Closing);
+    bridge.requestClose(); // already closed: reported once only
+    QCOMPARE(close_ready.count(), 1);
+}
+
+// The app's aboutToQuit handler may shut the bridge down while a close waits for the load; a later close request
+// must still be answered, once.
+void ChatBridgeTests::requestCloseAfterShutdownDuringLoadReportsOnce()
+{
+    SettingsFixture fixture;
+    auto probe = std::make_shared<Probe>();
+    std::promise<void> release;
+    auto released = release.get_future().share();
+    ChatBridge bridge(
+        [probe, released](const gui::ModelRequest&) -> gui::LoadResult
+        {
+            released.wait_for(std::chrono::seconds(2));
+            return gui::LoadedEngine{make_engine(probe), {}, 4096};
+        },
+        fixture.settings);
+    QSignalSpy close_ready(&bridge, &ChatBridge::closeReady);
+
+    bridge.requestClose(); // waits for the load
+    QVERIFY(bridge.closingWaitsForLoad());
+    release.set_value();
+    bridge.shutdown(); // joins the loader; its result is dropped
+    QTest::qWait(30);
+    QCOMPARE(close_ready.count(), 0);
+
+    bridge.requestClose();
+    QCOMPARE(close_ready.count(), 1);
+    bridge.requestClose();
+    QCOMPARE(close_ready.count(), 1);
 }
 
 // The window may ask to close again while it waits for the load: that must neither block nor report twice.
@@ -820,7 +854,6 @@ void ChatBridgeTests::repeatedRequestCloseWhileLoadingDoesNotBlock()
     QTRY_COMPARE(close_ready.count(), 1);
     QVERIFY(probe->destroyed.load());
     bridge.requestClose(); // already closed: nothing more to report
-    QTest::qWait(30);
     QCOMPARE(close_ready.count(), 1);
 }
 
@@ -1000,6 +1033,23 @@ void ChatBridgeTests::staleOverflowIsDroppedAfterNewChatOrComparison()
     QVERIFY(bridge.ask(QStringLiteral("q3")));
     QTRY_COMPARE(finished.count(), 1);
     QCOMPARE(outcome_of(finished, 0), ChatBridge::Outcome::ContextOverflow);
+}
+
+// A newer question replaces the pending Overflow report: only the newer one is reported.
+void ChatBridgeTests::pendingOverflowIsDroppedAfterANewerQuestion()
+{
+    auto probe = std::make_shared<Probe>();
+    ChatBridge bridge(make_engine(probe), QStringLiteral("fake"), nullptr, 1200);
+    QSignalSpy finished(&bridge, &ChatBridge::answerFinished);
+    bridge.setComparison(comparison(QString(2000, QLatin1Char('x')), QStringLiteral("A")));
+
+    QVERIFY(bridge.ask(QStringLiteral("q1"))); // Overflow, reported after this returns
+    QVERIFY(bridge.ask(QStringLiteral("q2"))); // Ready again at once: a newer Overflow
+    QTRY_COMPARE(finished.count(), 1);
+    QTest::qWait(30);
+    QCOMPARE(finished.count(), 1);
+    QCOMPARE(outcome_of(finished, 0), ChatBridge::Outcome::ContextOverflow);
+    QCOMPARE(bridge.messages()->rowCount(), 4);
 }
 
 // E9 from the engine: the estimate let the prompt through, the engine refused it, and the retry drops history.

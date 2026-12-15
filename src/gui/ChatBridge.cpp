@@ -360,11 +360,16 @@ bool ChatBridge::reloadModel()
 
 void ChatBridge::requestClose()
 {
+    if (m_shut_down)
+    {
+        reportCloseReady(); // e.g. shut down by the app while a close waited for the load: nothing left to wait for
+        return;
+    }
     if (m_closing_waits_for_load)
     {
         return; // already waiting for the load; onLoaded() reports the close
     }
-    if (!m_shut_down && m_state == State::Loading)
+    if (m_state == State::Loading)
     {
         // llama.cpp cannot be interrupted: finish closing when the load reports, in onLoaded().
         m_closing_waits_for_load = true;
