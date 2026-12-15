@@ -11,6 +11,13 @@ Rectangle {
     id: root
 
     required property TelemetryController telemetry
+    property real cursorDistance: -1 // the charts' cursor, for the map's driver dots
+    property int focusedSector: -1   // the charts' focused sector, highlighted on the map
+
+    // Where `driver` was at the chart cursor; `outline` is passed only so the binding follows a new view.
+    function dotAt(driver, distance, outline) {
+        return driver.length > 0 && distance >= 0 && outline.length > 0 ? telemetry.positionAt(driver, distance) : null
+    }
 
     readonly property bool raceLoaded: telemetry.drivers.length > 0
     readonly property bool hasView: telemetry.state === TelemetryController.Ready
@@ -479,14 +486,28 @@ Rectangle {
                     padY: Theme.space12
                     spacing: Theme.space16
 
-                    Image {
+                    // Drawn from A's positions; passive (D4). Hidden when the lap has no positions.
+                    TrackMap {
                         Layout.fillWidth: true
-                        Layout.preferredHeight: Math.min(190, width * sourceSize.height / Math.max(1, sourceSize.width))
-                        source: "assets/track_silverstone_light.png"
-                        fillMode: Image.PreserveAspectFit
-                        opacity: 0.85
-                        smooth: true
-                        mipmap: true
+                        Layout.preferredHeight: Math.min(190, width)
+                        visible: root.telemetry.trackOutline.length > 0
+                        outline: root.telemetry.trackOutline
+                        ticks: root.telemetry.sectorTicks
+                        focusedSector: root.focusedSector
+                        dotA: root.dotAt(root.telemetry.driverA, root.cursorDistance, root.telemetry.trackOutline)
+                        dotB: root.single ? null
+                                          : root.dotAt(root.telemetry.driverB, root.cursorDistance,
+                                                       root.telemetry.trackOutline)
+                        lineColor: Theme.trackLine
+                        dimColor: Theme.trackDim
+                        focusColor: Theme.textPrimary
+                        chipColor: Theme.hover
+                        chipTextColor: Theme.textSecondary
+                        backgroundColor: Theme.raised
+                        colorA: Theme.driverA
+                        colorB: Theme.driverB
+                        Accessible.role: Accessible.Graphic
+                        Accessible.name: "Circuit map"
                     }
                     Label {
                         Layout.fillWidth: true

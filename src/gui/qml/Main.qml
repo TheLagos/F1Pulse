@@ -45,6 +45,8 @@ ApplicationWindow {
             Layout.preferredWidth: Theme.leftPanelWidth
             Layout.fillHeight: true
             telemetry: window.telemetry
+            cursorDistance: charts.cursorDistance
+            focusedSector: charts.focusedSector
         }
 
         ColumnLayout {
