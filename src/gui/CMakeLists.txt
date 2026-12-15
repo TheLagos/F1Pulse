@@ -42,6 +42,7 @@ endforeach()
 qt_add_qml_module(f1_pulse_gui
     URI F1Pulse
     VERSION 1.0
+    DEPENDENCIES QtQuick # lets qmllint resolve TraceChart's QQuickPaintedItem base
     SOURCES TraceChart.hpp TraceChart.cpp QmlTypes.hpp
     QML_FILES ${f1_gui_qml_files}
     RESOURCES ${f1_gui_assets})

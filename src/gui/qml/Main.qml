@@ -63,6 +63,8 @@ ApplicationWindow {
             }
 
             ChartsPanel {
+                id: charts
+
                 Layout.fillWidth: true
                 Layout.fillHeight: true
                 telemetry: window.telemetry
@@ -74,6 +76,13 @@ ApplicationWindow {
         if (telemetry.state === TelemetryController.LoadingRace)
             return
         chatDrawer.visible ? chatDrawer.close() : chatDrawer.open()
+    }
+
+    // Esc order (STATES §3): an open popup or the drawer take it first; then it clears the focused sector.
+    Shortcut {
+        sequence: "Esc"
+        enabled: charts.focusedSector >= 0 && !chatDrawer.visible
+        onActivated: charts.clearFocus()
     }
 
     Shortcut {
