@@ -12,7 +12,7 @@ ApplicationWindow {
     height: Theme.windowHeight
     minimumWidth: Theme.windowMinWidth
     minimumHeight: Theme.windowMinHeight
-    visible: true
+    visibility: Window.Maximized // width and height are the restored size
     title: "F1Pulse"
     color: Theme.window
 
