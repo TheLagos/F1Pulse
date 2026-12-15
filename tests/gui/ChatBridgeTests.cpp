@@ -244,6 +244,7 @@ class ChatBridgeTests final : public QObject
     void loadResultAfterShutdownIsDropped();
     void requestCloseWhileLoadingWaitsForTheLoad();
     void requestCloseWhenReadyClosesAtOnce();
+    void closingWaitsForLoadMarksOnlyACloseDuringALoad();
     void repeatedRequestCloseWhileLoadingDoesNotBlock();
     void requestCloseAfterShutdownDuringLoadReportsOnce();
     void multiTurnKeepsEarlierTurnsInThePrompt();
@@ -807,6 +808,43 @@ void ChatBridgeTests::requestCloseWhenReadyClosesAtOnce()
     QCOMPARE(bridge.state(), ChatBridge::State::Closing);
     bridge.requestClose(); // already closed: reported once only
     QCOMPARE(close_ready.count(), 1);
+}
+
+// D-g: the flag records that the close began during a load. Never set by a close in another state; kept after the
+// close is reported.
+void ChatBridgeTests::closingWaitsForLoadMarksOnlyACloseDuringALoad()
+{
+    {
+        SettingsFixture fixture;
+        ChatBridge failed([](const gui::ModelRequest&)
+                          { return load_error(gui::LoadErrorKind::ModelNotFound, "x.gguf"); }, fixture.settings);
+        QTRY_COMPARE(failed.state(), ChatBridge::State::Failed);
+        QSignalSpy waits_changed(&failed, &ChatBridge::closingWaitsForLoadChanged);
+        QSignalSpy close_ready(&failed, &ChatBridge::closeReady);
+        failed.requestClose();
+        QCOMPARE(close_ready.count(), 1);
+        QVERIFY(!failed.closingWaitsForLoad());
+        QCOMPARE(waits_changed.count(), 0);
+    }
+    SettingsFixture fixture;
+    auto probe = std::make_shared<Probe>();
+    std::promise<void> release;
+    auto released = release.get_future().share();
+    ChatBridge loading(
+        [probe, released](const gui::ModelRequest&) -> gui::LoadResult
+        {
+            released.wait_for(std::chrono::seconds(2));
+            return gui::LoadedEngine{make_engine(probe), {}, 4096};
+        },
+        fixture.settings);
+    QSignalSpy waits_changed(&loading, &ChatBridge::closingWaitsForLoadChanged);
+    QSignalSpy close_ready(&loading, &ChatBridge::closeReady);
+    loading.requestClose();
+    QVERIFY(loading.closingWaitsForLoad());
+    release.set_value();
+    QTRY_COMPARE(close_ready.count(), 1);
+    QVERIFY(loading.closingWaitsForLoad()); // still true after the close
+    QCOMPARE(waits_changed.count(), 1);     // set once, never cleared
 }
 
 // The app's aboutToQuit handler may shut the bridge down while a close waits for the load; a later close request

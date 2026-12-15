@@ -58,8 +58,10 @@ class ChatBridge final : public QObject
     /// For NotEnoughMemory: formatted sizes such as "4.25 GiB"; otherwise null.
     Q_PROPERTY(QVariant requiredRam READ requiredRam NOTIFY errorChanged)
     Q_PROPERTY(QVariant availableRam READ availableRam NOTIFY errorChanged)
-    /// Closing in progress: set by requestClose() during a load, while the window waits for llama.cpp to finish
-    /// loading (E16), and never cleared, so it stays true after the close. (Rename planned for branch 2.)
+    /// True once requestClose() was called while the model was loading. llama.cpp cannot interrupt a load, so that
+    /// close waits for the load's result and completes in onLoaded() (E16); the window shows the S20B load-wait
+    /// scrim meanwhile. A close in any other state never sets it. It is set at most once and never cleared, so it
+    /// stays true after closeReady(): it records how the close began, not that a wait is still running.
     Q_PROPERTY(bool closingWaitsForLoad READ closingWaitsForLoad NOTIFY closingWaitsForLoadChanged)
     Q_PROPERTY(QString liveAnswer READ liveAnswer NOTIFY liveAnswerChanged)
     /// False while no comparison is selected (e.g. a lap is loading): the chat input stays disabled.
