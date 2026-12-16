@@ -41,13 +41,14 @@ Item {
         anchors.leftMargin: Theme.space8
         spacing: root.chartSpacing
 
-        // The speed chart also carries the sector bar, the brake chart the distance axis.
+        // The speed chart also carries the sector bar, the brake chart the distance axis. The model holds constants
+        // only, so a resize changes each chart's height without the Repeater building the charts again.
         Repeater {
             model: [
                 { kind: TraceChart.Speed, title: "Speed", hint: "Hover the charts to read values", sectorBar: true,
-                  height: charts.plotHeight * 0.55 + root.sectorBarHeight },
-                { kind: TraceChart.Throttle, title: "Throttle", height: charts.plotHeight * 0.30 },
-                { kind: TraceChart.Brake, title: "Brake", height: charts.plotHeight * 0.15 + root.axisHeight }
+                  share: 0.55 },
+                { kind: TraceChart.Throttle, title: "Throttle", share: 0.30 },
+                { kind: TraceChart.Brake, title: "Brake", share: 0.15 }
             ]
 
             TraceChart {
@@ -56,7 +57,9 @@ Item {
                 required property var modelData
 
                 width: charts.width
-                height: chart.modelData.height
+                height: charts.plotHeight * chart.modelData.share
+                        + (chart.modelData.sectorBar ? root.sectorBarHeight : 0)
+                        + (chart.modelData.kind === TraceChart.Brake ? root.axisHeight : 0)
                 kind: chart.modelData.kind
                 title: chart.modelData.title
                 hint: chart.modelData.hint ?? ""
