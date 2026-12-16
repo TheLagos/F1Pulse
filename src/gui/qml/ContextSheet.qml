@@ -16,6 +16,11 @@ Popup {
     // The exact context text: each section's lines, sections separated by an empty line (assistant render()).
     readonly property string rawText: chat.contextSections.map(section => section.lines.join("\n") + "\n").join("\n")
 
+    // The bridge's byte counts are numbers, or an empty QVariant while unknown, which QML reads as undefined (not
+    // null): without a loaded model the budget is unknown.
+    readonly property bool bytesKnown: typeof chat.contextBytes === "number"
+    readonly property bool budgetKnown: typeof chat.contextBudgetBytes === "number" && chat.contextBudgetBytes > 0
+
     function kilobytes(bytes) {
         return (bytes / 1024).toFixed(1)
     }
@@ -74,8 +79,7 @@ Popup {
             Rectangle {
                 id: meter
 
-                readonly property bool known: root.chat.contextBytes !== null && root.chat.contextBudgetBytes !== null
-                                              && root.chat.contextBudgetBytes > 0
+                readonly property bool known: root.bytesKnown && root.budgetKnown
 
                 Layout.fillWidth: true
                 Layout.preferredHeight: 4
@@ -92,8 +96,8 @@ Popup {
                 }
             }
             Label {
-                text: root.chat.contextBytes === null ? "—"
-                      : root.chat.contextBudgetBytes === null ? root.kilobytes(root.chat.contextBytes) + " KB"
+                text: !root.bytesKnown ? "—"
+                      : !root.budgetKnown ? root.kilobytes(root.chat.contextBytes) + " KB"
                       : root.kilobytes(root.chat.contextBytes) + " of " + root.kilobytes(root.chat.contextBudgetBytes)
                         + " KB"
                 color: Theme.textSecondary
@@ -101,7 +105,7 @@ Popup {
                 font.features: { "tnum": 1 }
                 ToolTip.visible: meterHover.hovered
                 ToolTip.delay: 500
-                ToolTip.text: root.chat.contextBudgetBytes === null
+                ToolTip.text: !root.budgetKnown
                               ? "Bytes sent with every question. The budget is unknown until a model is loaded."
                               : "Bytes sent with every question, of what the model's context leaves after the answer."
 
