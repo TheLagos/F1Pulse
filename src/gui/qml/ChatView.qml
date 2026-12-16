@@ -44,7 +44,7 @@ Item {
         case ChatBridge.AskResult.QueueFull:
             return "Earlier answers are still stopping. Wait a moment and try again."
         case ChatBridge.AskResult.ServiceClosed:
-            return "The model no longer takes questions. Reload it in Settings."
+            return "The model stopped. Restart the app."
         default:
             return "The chat cannot take a question right now."
         }
