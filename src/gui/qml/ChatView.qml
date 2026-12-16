@@ -28,6 +28,10 @@ Item {
     property bool showClearedNotice: false
     property bool slowLoad: false  // E8: the load runs longer than 30 s
 
+    // The sheet is a Popup, so it lives in the window overlay and does not follow this view: close it when the drawer
+    // switches to Settings or closes, which both hide this view.
+    onVisibleChanged: if (!visible) sheet.close()
+
     function focusComposer() {
         composer.forceActiveFocus()
     }
