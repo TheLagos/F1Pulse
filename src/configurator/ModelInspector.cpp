@@ -161,7 +161,16 @@ auto classify_linux_filesystem(std::istream& mountinfo, std::string_view mount_i
 
 namespace
 {
-using File = std::unique_ptr<std::FILE, decltype(&std::fclose)>;
+// A function object, not decltype(&std::fclose): GCC drops the attributes of the libc declaration from a template
+// argument and warns (-Wignored-attributes).
+struct CloseFile
+{
+    void operator()(std::FILE* stream) const noexcept
+    {
+        std::fclose(stream);
+    }
+};
+using File = std::unique_ptr<std::FILE, CloseFile>;
 
 struct LocalFile
 {
@@ -303,7 +312,7 @@ auto open_linux_model_file(const std::filesystem::path& path, const ConfigError&
         return std::unexpected(invalid_path);
     }
     readable.release(); // The stream now owns the descriptor.
-    return LocalFile{File(stream, std::fclose), static_cast<uint64_t>(reopened.st_size)};
+    return LocalFile{File(stream), static_cast<uint64_t>(reopened.st_size)};
 }
 #endif
 
@@ -381,7 +390,7 @@ auto open_local_file(const std::filesystem::path& path) -> Result<LocalFile>
         return std::unexpected(invalid_path);
     }
 #endif
-    return LocalFile{File(stream, std::fclose), size};
+    return LocalFile{File(stream), size};
 #endif
 }
 
