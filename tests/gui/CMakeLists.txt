@@ -24,6 +24,18 @@ set_tests_properties(gui.telemetry PROPERTIES
     TIMEOUT 60
     ENVIRONMENT_MODIFICATION "${f1_gui_test_environment}")
 
+# TrackMap lives in the application's QML module, so the test compiles its source directly.
+qt_add_executable(f1_gui_trackmap_tests TrackMapTests.cpp
+    "${PROJECT_SOURCE_DIR}/src/gui/TrackMap.hpp" "${PROJECT_SOURCE_DIR}/src/gui/TrackMap.cpp")
+target_compile_features(f1_gui_trackmap_tests PRIVATE cxx_std_23)
+target_link_libraries(f1_gui_trackmap_tests PRIVATE f1_gui_core Qt6::Quick Qt6::Test f1_warnings)
+
+add_test(NAME gui.trackmap COMMAND f1_gui_trackmap_tests)
+set_tests_properties(gui.trackmap PROPERTIES
+    LABELS unit
+    TIMEOUT 60
+    ENVIRONMENT_MODIFICATION "${f1_gui_test_environment}")
+
 qt_add_executable(f1_gui_settings_tests AppSettingsTests.cpp)
 target_compile_features(f1_gui_settings_tests PRIVATE cxx_std_23)
 target_link_libraries(f1_gui_settings_tests PRIVATE f1_gui_core Qt6::Test f1_warnings)

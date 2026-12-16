@@ -1,11 +1,15 @@
 #pragma once
 
 #include <QColor>
+#include <QFont>
 #include <QPointF>
 #include <QQuickPaintedItem>
 #include <QVariant>
 #include <QtQml/qqmlregistration.h>
 
+#include "gui/ChartGeometry.hpp"
+
+#include <array>
 #include <optional>
 #include <vector>
 
@@ -50,8 +54,14 @@ class TrackMap : public QQuickPaintedItem
     void setDotA(const QVariant& dot);
     auto dotB() const -> QVariant;
     void setDotB(const QVariant& dot);
+    /// How many times the S1-S3 chips have been placed. Read-only diagnostics for tests.
+    auto labelPlacements() const noexcept -> std::size_t;
 
     void paint(QPainter* painter) override;
+
+  protected:
+    void geometryChange(const QRectF& new_geometry, const QRectF& old_geometry) override;
+    auto eventFilter(QObject* watched, QEvent* event) -> bool override;
 
   signals:
     void outlineChanged();
@@ -69,6 +79,11 @@ class TrackMap : public QQuickPaintedItem
     /// The unit square fitted into the item, leaving room for the chips.
     auto toItem(QPointF unit) const -> QPointF;
     auto sectorPoints(int sector) const -> std::vector<QPointF>;
+    /// The S1-S3 chip font: the application font at the chip size.
+    static auto chipFont() -> QFont;
+    /// Places the S1-S3 chips (place_sector_labels) unless the cached places are still valid. They depend only on
+    /// the outline, the ticks, the item size and the font, so a cursor move or a colour change reuses them.
+    void placeLabels();
 
     QVariantList m_outline_list;
     QVariantList m_tick_list;
@@ -88,5 +103,9 @@ class TrackMap : public QQuickPaintedItem
     QColor m_background_color;
     QColor m_color_a;
     QColor m_color_b;
+    bool m_labels_valid{false};
+    std::array<Size, 3> m_label_sizes{};
+    std::vector<Point> m_label_centres;
+    std::size_t m_label_placements{0};
 };
 } // namespace f1_pulse::gui

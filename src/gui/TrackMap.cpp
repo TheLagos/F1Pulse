@@ -2,6 +2,7 @@
 
 #include "gui/ChartGeometry.hpp"
 
+#include <QEvent>
 #include <QFont>
 #include <QFontMetricsF>
 #include <QGuiApplication>
@@ -54,7 +55,17 @@ auto distance_squared(QPointF a, QPointF b) -> double
 TrackMap::TrackMap(QQuickItem* parent) : QQuickPaintedItem(parent)
 {
     setAntialiasing(true);
-    connect(this, &TrackMap::outlineChanged, this, [this] { update(); });
+    connect(this, &TrackMap::outlineChanged, this,
+            [this]
+            {
+                m_labels_valid = false;
+                update();
+            });
+    // The chips are measured in the application font, so a new font places them again (eventFilter).
+    if (qGuiApp)
+    {
+        qGuiApp->installEventFilter(this);
+    }
     connect(this, &TrackMap::appearanceChanged, this, [this] { update(); });
 }
 
@@ -122,6 +133,69 @@ void TrackMap::setDotB(const QVariant& dot)
     m_dot_b_value = dot;
     m_dot_b = to_point(dot);
     emit appearanceChanged();
+}
+
+auto TrackMap::labelPlacements() const noexcept -> std::size_t
+{
+    return m_label_placements;
+}
+
+void TrackMap::geometryChange(const QRectF& new_geometry, const QRectF& old_geometry)
+{
+    if (new_geometry.size() != old_geometry.size())
+    {
+        m_labels_valid = false;
+    }
+    QQuickPaintedItem::geometryChange(new_geometry, old_geometry);
+}
+
+auto TrackMap::eventFilter(QObject* watched, QEvent* event) -> bool
+{
+    if (watched == qGuiApp && event->type() == QEvent::ApplicationFontChange)
+    {
+        m_labels_valid = false;
+        update();
+    }
+    return QQuickPaintedItem::eventFilter(watched, event);
+}
+
+auto TrackMap::chipFont() -> QFont
+{
+    QFont font = QGuiApplication::font();
+    font.setPixelSize(chip_pixels);
+    font.setWeight(QFont::DemiBold);
+    return font;
+}
+
+void TrackMap::placeLabels()
+{
+    if (m_labels_valid)
+    {
+        return;
+    }
+    m_labels_valid = true;
+    m_label_centres.clear();
+    if (m_splits.size() != 2 || m_outline.size() < 2)
+    {
+        return;
+    }
+    ++m_label_placements;
+    const QFontMetricsF metrics(chipFont());
+    std::vector<Point> track;
+    track.reserve(m_outline.size());
+    for (const auto& point : m_outline)
+    {
+        const auto at = toItem(point);
+        track.push_back({at.x(), at.y()});
+    }
+    const std::array<std::size_t, 3> begins{0, m_splits[0], m_splits[1]};
+    for (int sector = 0; sector < 3; ++sector)
+    {
+        const QString label = QStringLiteral("S%1").arg(sector + 1);
+        m_label_sizes[static_cast<std::size_t>(sector)] = {metrics.horizontalAdvance(label) + 10.0,
+                                                           metrics.height() + 2.0};
+    }
+    m_label_centres = place_sector_labels(track, begins, m_label_sizes, {width(), height()}, chip_clearance);
 }
 
 void TrackMap::splitSectors()
@@ -235,26 +309,10 @@ void TrackMap::paint(QPainter* painter)
     // each other (place_sector_labels); nothing here is tuned per circuit.
     if (sectors)
     {
-        QFont font = QGuiApplication::font();
-        font.setPixelSize(chip_pixels);
-        font.setWeight(QFont::DemiBold);
-        painter->setFont(font);
-        const QFontMetricsF metrics(font);
-        std::vector<Point> track;
-        track.reserve(m_outline.size());
-        for (const auto& point : m_outline)
-        {
-            const auto at = toItem(point);
-            track.push_back({at.x(), at.y()});
-        }
-        const std::array<std::size_t, 3> begins{0, m_splits[0], m_splits[1]};
-        std::array<Size, 3> sizes{};
-        for (int sector = 0; sector < 3; ++sector)
-        {
-            const QString label = QStringLiteral("S%1").arg(sector + 1);
-            sizes[static_cast<std::size_t>(sector)] = {metrics.horizontalAdvance(label) + 10.0, metrics.height() + 2.0};
-        }
-        const auto centres = place_sector_labels(track, begins, sizes, {width(), height()}, chip_clearance);
+        painter->setFont(chipFont());
+        placeLabels();
+        const auto& sizes = m_label_sizes;
+        const auto& centres = m_label_centres;
         for (int sector = 0; sector < 3 && static_cast<std::size_t>(sector) < centres.size(); ++sector)
         {
             const QString label = QStringLiteral("S%1").arg(sector + 1);
