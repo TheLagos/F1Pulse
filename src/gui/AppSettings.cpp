@@ -431,6 +431,13 @@ QVariantMap AppSettings::validateModelFile(const QString& path) const
     {
         return file_check(false, QStringLiteral("Choose a model file"));
     }
+    // A UNC path (//server/share/m.gguf or \\server\share\m.gguf). The model loader refuses it, so it is refused
+    // here, before the share is touched.
+    const auto is_separator = [](QChar c) { return c == u'/' || c == u'\\'; };
+    if (path.size() >= 2 && is_separator(path[0]) && is_separator(path[1]))
+    {
+        return file_check(false, QStringLiteral("Network paths are not supported. Copy the model to a local drive."));
+    }
     const QFileInfo info(path);
     if (!info.exists())
     {

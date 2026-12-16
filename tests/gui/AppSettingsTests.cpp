@@ -416,6 +416,12 @@ class AppSettingsTests final : public QObject
         QCOMPARE(check(m_dir.filePath(QStringLiteral("missing.gguf"))),
                  (std::pair{false, QStringLiteral("File not found")}));
         QCOMPARE(check(m_dir.path()), (std::pair{false, QStringLiteral("Not a file")}));
+        // A network share, as the picker's URL becomes a path: the model loader refuses UNC paths, so the check does
+        // too, before it touches the share.
+        const auto network = std::pair{false, QStringLiteral("Network paths are not supported. Copy the model to a "
+                                                             "local drive.")};
+        QCOMPARE(check(settings.localPath(QUrl(QStringLiteral("file://server/share/m.gguf")))), network);
+        QCOMPARE(check(QStringLiteral("\\\\server\\share\\m.gguf")), network);
 
         const auto text = m_dir.filePath(QStringLiteral("notes.gguf"));
         write_file(text, "not a model");
