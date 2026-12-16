@@ -248,13 +248,14 @@ Rectangle {
                         }
                     }
 
-                    // Swaps A and B on the same lap. Off in solo mode: driver A has no None.
+                    // Swaps A and B on the same lap. Off in solo mode, where driver A has no None, and while B has
+                    // no telemetry on this lap: B as driver A would have no lap to show.
                     AbstractButton {
                         id: swapButton
 
                         Layout.preferredWidth: Theme.swapButtonWidth
                         Layout.fillHeight: true
-                        enabled: root.raceLoaded && !root.telemetry.solo
+                        enabled: root.raceLoaded && !root.telemetry.solo && !root.telemetry.bMissingTelemetry
                         hoverEnabled: true
                         focusPolicy: Qt.TabFocus
                         opacity: enabled ? 1.0 : Theme.disabledOpacity
