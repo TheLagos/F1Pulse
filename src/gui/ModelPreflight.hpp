@@ -33,7 +33,7 @@ struct LoadError
 {
     LoadErrorKind kind{LoadErrorKind::LoadFailed};
     std::string detail;
-    std::optional<std::uint64_t> required{};  // bytes, for NotEnoughMemory
+    std::optional<std::uint64_t> required{};  // bytes, for NotEnoughMemory: the model estimate plus the reserve
     std::optional<std::uint64_t> available{}; // bytes, for NotEnoughMemory
 };
 

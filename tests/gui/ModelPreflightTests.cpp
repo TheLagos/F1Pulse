@@ -167,9 +167,12 @@ TEST_SUITE("preflight")
         REQUIRE(loaded.error().available.has_value());
         CHECK(*loaded.error().available == 2 * GiB + GiB / 2);
         REQUIRE(loaded.error().required.has_value());
-        // The estimate covers this file (1.2 x its size plus 1 GiB), not just a one-byte minimum.
+        // The figure the check compares with the free RAM: the estimate for this file (1.2 x its size plus 1 GiB, not
+        // a one-byte minimum) plus the reserve, which is its 2 GiB floor at 2.5 GiB free.
         const auto file_bytes = std::filesystem::file_size(model);
-        CHECK(*loaded.error().required == file_bytes / 5 * 6 + ((file_bytes % 5) * 6 + 4) / 5 + GiB);
+        const auto estimate = file_bytes / 5 * 6 + ((file_bytes % 5) * 6 + 4) / 5 + GiB;
+        CHECK(*loaded.error().required == estimate + 2 * GiB);
+        CHECK(*loaded.error().required > *loaded.error().available);
         CHECK_FALSE(loaded.error().detail.empty());
         CHECK(engine.calls == 0);
     }

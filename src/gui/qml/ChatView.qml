@@ -305,7 +305,8 @@ Item {
                 visible: root.chat.state === ChatBridge.State.Failed
                          && root.chat.errorKind === ChatBridge.ErrorKind.NotEnoughMemory
                 title: "Not enough memory for this model"
-                body: root.chat.modelName + " needs about " + (root.chat.requiredRam ?? "—") + " of free RAM; "
+                body: root.chat.modelName + " needs about " + (root.chat.requiredRam ?? "—")
+                      + " of free RAM, including a safety reserve; "
                       + (root.chat.availableRam ?? "—") + " is free. Close other apps, or choose a smaller file "
                       + "(fewer parameters or a lower quantization such as Q4)."
 

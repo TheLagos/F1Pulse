@@ -22,7 +22,10 @@ auto to_load_error(const config::ConfigError& error) -> LoadError
 {
     if (error.code == config::ConfigCode::InsufficientResources && error.memory)
     {
-        return {LoadErrorKind::NotEnoughMemory, error.message, error.required, error.memory->available};
+        // The check refuses when the estimate exceeds the free RAM minus the reserve. Report the estimate plus the
+        // reserve, so the card's "needs" figure is the one compared with the free RAM and always exceeds it.
+        const auto required = error.required ? std::optional{*error.required + error.memory->reserve} : std::nullopt;
+        return {LoadErrorKind::NotEnoughMemory, error.message, required, error.memory->available};
     }
     if (error.code == config::ConfigCode::UnsupportedModel)
     {
