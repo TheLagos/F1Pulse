@@ -36,13 +36,27 @@ Item {
         composer.forceActiveFocus()
     }
 
+    // Why ChatBridge.ask() did not take the question, in words for the line under the composer.
+    function askError(result) {
+        switch (result) {
+        case ChatBridge.AskResult.TooLong:
+            return "The question is too long. Shorten it and try again."
+        case ChatBridge.AskResult.QueueFull:
+            return "Earlier answers are still stopping. Wait a moment and try again."
+        case ChatBridge.AskResult.ServiceClosed:
+            return "The model no longer takes questions. Reload it in Settings."
+        default:
+            return "The chat cannot take a question right now."
+        }
+    }
+
     function ask(question) {
         const text = question.trim()
         if (!canAsk || text.length === 0)
             return false
-        if (!chat.ask(text)) {
-            // Ready, with a context and a non-empty question: only the size limit is left.
-            sendError = "The question is too long. Shorten it and try again."
+        const result = chat.ask(text)
+        if (result !== ChatBridge.AskResult.Sent) {
+            sendError = askError(result)
             return false
         }
         lastQuestion = text

@@ -110,6 +110,17 @@ class ChatBridge final : public QObject
     };
     Q_ENUM(ErrorKind)
 
+    /// Why ask() did or did not take a question; the composer names the reason.
+    enum class AskResult
+    {
+        Sent,          // accepted; an answer, or an inline Overflow, follows
+        TooLong,       // over max_question_bytes in UTF-8
+        QueueFull,     // too many stopped answers are still waiting to end
+        ServiceClosed, // the inference service no longer takes requests
+        Unavailable,   // not Ready, no context, or an empty question
+    };
+    Q_ENUM(AskResult)
+
     /// The assistant.context fit test assumes this limit.
     static constexpr std::size_t max_question_bytes = 1024;
 
@@ -152,11 +163,12 @@ class ChatBridge final : public QObject
     /// only replaces the document, so a selection's lap loading again keeps its chat.
     void setComparison(const f1_pulse::gui::ComparisonContext& comparison);
 
-    /// Submits `question` with the chat's earlier turns, grounded in the current context. Returns false, without
-    /// any event or message, when the bridge is not Ready, there is no context, the question is empty or longer
-    /// than max_question_bytes in UTF-8, or the service rejects the request. A prompt that does not fit the
-    /// context even without history is accepted as an inline Overflow answer (answerFinished follows, queued).
-    Q_INVOKABLE bool ask(const QString& question);
+    /// Submits `question` with the chat's earlier turns, grounded in the current context. Anything but Sent comes
+    /// without any event or message: Unavailable when the bridge is not Ready, there is no context or the question
+    /// is empty; TooLong over max_question_bytes in UTF-8; QueueFull or ServiceClosed when the service rejects the
+    /// request. A prompt that does not fit the context even without history is Sent as an inline Overflow answer
+    /// (answerFinished follows, queued).
+    Q_INVOKABLE f1_pulse::gui::ChatBridge::AskResult ask(const QString& question);
 
     /// Requests cancellation of the active request; its terminal event still arrives and marks the answer
     /// stopped. A stopped answer is not part of the chat's history.
@@ -211,7 +223,7 @@ class ChatBridge final : public QObject
     auto answerSettings() const -> AnswerSettings;
     auto systemText() const -> std::string;
     /// Submits `prompt` for the answer in `m_answer_row`. False when the service refuses it.
-    auto submit(const assistant::BuiltPrompt& prompt, const ai::SamplingParams& sampling) -> bool;
+    auto submit(const assistant::BuiltPrompt& prompt, const ai::SamplingParams& sampling) -> services::SubmitStatus;
     /// Turns the answer row into an Overflow card and reports it after the caller returns.
     void overflow(const QString& detail);
     void cancelActive();

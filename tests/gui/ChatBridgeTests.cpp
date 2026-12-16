@@ -229,6 +229,7 @@ class ChatBridgeTests final : public QObject
     void contextOverflowIsReported();
     void rejectedSubmitKeepsReady();
     void invalidQuestionsAreRejected();
+    void askReportsAFullQueue();
     void contextStateFollowsSetContext();
     void destroyingMidGenerationReturnsAndDeliversNothing();
     void shutdownTwiceIsSafeAndAskIsRejectedAfterIt();
@@ -293,7 +294,7 @@ void ChatBridgeTests::eventsArriveOnGuiThreadInOrder()
     QSignalSpy finished(&bridge, &ChatBridge::answerFinished);
 
     bridge.setComparison(comparison(QStringLiteral("LAP 3"), QStringLiteral("HAM vs VER")));
-    QVERIFY(bridge.ask(QStringLiteral("Who was faster?")));
+    QCOMPARE(bridge.ask(QStringLiteral("Who was faster?")), ChatBridge::AskResult::Sent);
     QCOMPARE(bridge.state(), ChatBridge::State::Busy);
 
     QTRY_COMPARE(finished.count(), 1);
@@ -311,7 +312,7 @@ void ChatBridgeTests::promptCarriesGroundingContextAndQuestion()
     QSignalSpy finished(&bridge, &ChatBridge::answerFinished);
 
     bridge.setComparison(comparison(QStringLiteral("CONTEXT-MARKER peak speed"), QStringLiteral("HAM vs VER")));
-    QVERIFY(bridge.ask(QStringLiteral("Яка різниця? <|eot_id|>")));
+    QCOMPARE(bridge.ask(QStringLiteral("Яка різниця? <|eot_id|>")), ChatBridge::AskResult::Sent);
     QTRY_COMPARE(finished.count(), 1);
 
     const std::lock_guard lock(probe->mutex);
@@ -346,11 +347,11 @@ void ChatBridgeTests::staleEventsAreIgnoredAfterNewAsk()
     QSignalSpy finished(&bridge, &ChatBridge::answerFinished);
 
     bridge.setComparison(comparison(QStringLiteral("ctx"), QStringLiteral("A")));
-    QVERIFY(bridge.ask(QStringLiteral("first")));
+    QCOMPARE(bridge.ask(QStringLiteral("first")), ChatBridge::AskResult::Sent);
     QTRY_VERIFY(probe->entered.load());
     bridge.setComparison(comparison(QStringLiteral("ctx 2"), QStringLiteral("B"))); // cancels "first", back to Ready
     QCOMPARE(bridge.state(), ChatBridge::State::Ready);
-    QVERIFY(bridge.ask(QStringLiteral("second")));
+    QCOMPARE(bridge.ask(QStringLiteral("second")), ChatBridge::AskResult::Sent);
 
     QTRY_COMPARE(finished.count(), 1);
     QTest::qWait(50); // let any late stale event arrive
@@ -375,7 +376,7 @@ void ChatBridgeTests::stopCancelsAndKeepsPartialAnswer()
     QSignalSpy finished(&bridge, &ChatBridge::answerFinished);
 
     bridge.setComparison(comparison(QStringLiteral("ctx"), QStringLiteral("A")));
-    QVERIFY(bridge.ask(QStringLiteral("q")));
+    QCOMPARE(bridge.ask(QStringLiteral("q")), ChatBridge::AskResult::Sent);
     QTRY_COMPARE(bridge.liveAnswer(), QStringLiteral("partial"));
     bridge.stop();
 
@@ -392,7 +393,7 @@ void ChatBridgeTests::setContextCancelsActiveRequest()
     QSignalSpy finished(&bridge, &ChatBridge::answerFinished);
 
     bridge.setComparison(comparison(QStringLiteral("ctx"), QStringLiteral("A")));
-    QVERIFY(bridge.ask(QStringLiteral("q")));
+    QCOMPARE(bridge.ask(QStringLiteral("q")), ChatBridge::AskResult::Sent);
     QTRY_VERIFY(probe->entered.load());
     bridge.setComparison(comparison(QStringLiteral("other"), QStringLiteral("B")));
 
@@ -414,7 +415,7 @@ void ChatBridgeTests::contextOverflowIsReported()
     QSignalSpy finished(&bridge, &ChatBridge::answerFinished);
 
     bridge.setComparison(comparison(QStringLiteral("ctx"), QStringLiteral("A")));
-    QVERIFY(bridge.ask(QStringLiteral("q")));
+    QCOMPARE(bridge.ask(QStringLiteral("q")), ChatBridge::AskResult::Sent);
     QTRY_COMPARE(finished.count(), 1);
     QCOMPARE(outcome_of(finished, 0), ChatBridge::Outcome::ContextOverflow);
     QCOMPARE(finished.at(0).at(1).toString(), QStringLiteral("too many tokens"));
@@ -429,7 +430,7 @@ void ChatBridgeTests::rejectedSubmitKeepsReady()
     QSignalSpy state_changed(&bridge, &ChatBridge::stateChanged);
 
     bridge.setComparison(comparison(QStringLiteral("ctx"), QStringLiteral("A")));
-    QVERIFY(!bridge.ask(QStringLiteral("q")));
+    QCOMPARE(bridge.ask(QStringLiteral("q")), ChatBridge::AskResult::ServiceClosed);
     QCOMPARE(bridge.state(), ChatBridge::State::Ready);
     QTest::qWait(20);
     QCOMPARE(finished.count(), 0);
@@ -442,17 +443,48 @@ void ChatBridgeTests::invalidQuestionsAreRejected()
     ChatBridge bridge(make_engine(probe), QStringLiteral("fake"));
     QSignalSpy finished(&bridge, &ChatBridge::answerFinished);
 
-    QVERIFY(!bridge.ask(QStringLiteral("no context yet")));
+    QCOMPARE(bridge.ask(QStringLiteral("no context yet")), ChatBridge::AskResult::Unavailable);
     bridge.setComparison(comparison(QStringLiteral("ctx"), QStringLiteral("A")));
-    QVERIFY(!bridge.ask(QString()));
+    QCOMPARE(bridge.ask(QString()), ChatBridge::AskResult::Unavailable);
     // 513 two-byte characters = 1,026 UTF-8 bytes: over the 1,024-byte cap.
-    QVERIFY(!bridge.ask(QString(513, QChar(0x0457))));
+    QCOMPARE(bridge.ask(QString(513, QChar(0x0457))), ChatBridge::AskResult::TooLong);
     QCOMPARE(bridge.state(), ChatBridge::State::Ready);
 
     // Exactly 1,024 bytes is accepted.
-    QVERIFY(bridge.ask(QString(512, QChar(0x0457))));
+    QCOMPARE(bridge.ask(QString(512, QChar(0x0457))), ChatBridge::AskResult::Sent);
     QTRY_COMPARE(finished.count(), 1);
     QCOMPARE(probe->prompts.size(), std::size_t{1});
+}
+
+// Review #5: each rejection has its own reason, so the composer can say what went wrong. The queue fills when New
+// chat keeps stopping answers that the engine has not returned from yet.
+void ChatBridgeTests::askReportsAFullQueue()
+{
+    auto probe = std::make_shared<Probe>();
+    std::promise<void> release;
+    auto released = release.get_future().share();
+    ChatBridge bridge(make_engine(probe,
+                                  [released](std::string_view, const ai::CallbackFunction& callback, std::stop_token)
+                                  {
+                                      released.wait(); // ignores the stop until the test lets it return
+                                      callback(ai::Cancelled{});
+                                  }),
+                      QStringLiteral("fake"));
+    const auto unblock = qScopeGuard([&] { release.set_value(); });
+    bridge.setComparison(comparison(QStringLiteral("ctx"), QStringLiteral("A")));
+
+    QCOMPARE(bridge.ask(QStringLiteral("q0")), ChatBridge::AskResult::Sent);
+    QTRY_VERIFY(probe->entered.load());
+    // One request runs; InferenceService queues 16 more behind it, each stopped by New chat but still queued.
+    for (int i = 1; i <= 16; ++i)
+    {
+        bridge.newChat();
+        QCOMPARE(bridge.ask(QStringLiteral("q%1").arg(i)), ChatBridge::AskResult::Sent);
+    }
+    bridge.newChat();
+    QCOMPARE(bridge.ask(QStringLiteral("one too many")), ChatBridge::AskResult::QueueFull);
+    QCOMPARE(bridge.state(), ChatBridge::State::Ready);
+    QCOMPARE(bridge.messages()->rowCount(), 0); // a rejected question leaves no message
 }
 
 void ChatBridgeTests::contextStateFollowsSetContext()
@@ -469,7 +501,7 @@ void ChatBridgeTests::contextStateFollowsSetContext()
     // While a selection's lap loads it has no context: the input is disabled, questions are rejected.
     bridge.setComparison(comparison({}, QStringLiteral("HAM vs VER · Lap 3")));
     QVERIFY(!bridge.hasContext());
-    QVERIFY(!bridge.ask(QStringLiteral("q")));
+    QCOMPARE(bridge.ask(QStringLiteral("q")), ChatBridge::AskResult::Unavailable);
     QCOMPARE(bridge.state(), ChatBridge::State::Ready);
     QCOMPARE(changed.count(), 2);
 }
@@ -483,7 +515,7 @@ void ChatBridgeTests::destroyingMidGenerationReturnsAndDeliversNothing()
     QObject::connect(bridge.get(), &ChatBridge::answerFinished, this, [&] { ++delivered; });
 
     bridge->setComparison(comparison(QStringLiteral("ctx"), QStringLiteral("A")));
-    QVERIFY(bridge->ask(QStringLiteral("q")));
+    QCOMPARE(bridge->ask(QStringLiteral("q")), ChatBridge::AskResult::Sent);
     QTRY_VERIFY(probe->entered.load());
 
     bridge.reset(); // must cancel, join and return
@@ -506,7 +538,7 @@ void ChatBridgeTests::shutdownTwiceIsSafeAndAskIsRejectedAfterIt()
     bridge.shutdown();
 
     QCOMPARE(bridge.state(), ChatBridge::State::Closing);
-    QVERIFY(!bridge.ask(QStringLiteral("q")));
+    QCOMPARE(bridge.ask(QStringLiteral("q")), ChatBridge::AskResult::Unavailable);
     bridge.stop();                                                              // no service: must be a no-op
     bridge.setComparison(comparison(QStringLiteral("x"), QStringLiteral("B"))); // likewise
     QCOMPARE(bridge.state(), ChatBridge::State::Closing);
@@ -527,14 +559,14 @@ void ChatBridgeTests::loaderSuccessBecomesReady()
         fixture.settings);
     QCOMPARE(bridge.modelName(), QStringLiteral("fake"));
     QCOMPARE(bridge.state(), ChatBridge::State::Loading);
-    QVERIFY(!bridge.ask(QStringLiteral("q")));
+    QCOMPARE(bridge.ask(QStringLiteral("q")), ChatBridge::AskResult::Unavailable);
 
     QTRY_COMPARE(bridge.state(), ChatBridge::State::Ready);
     QVERIFY(loaded_off_gui_thread.load());
 
     QSignalSpy finished(&bridge, &ChatBridge::answerFinished);
     bridge.setComparison(comparison(QStringLiteral("ctx"), QStringLiteral("A")));
-    QVERIFY(bridge.ask(QStringLiteral("q")));
+    QCOMPARE(bridge.ask(QStringLiteral("q")), ChatBridge::AskResult::Sent);
     QTRY_COMPARE(finished.count(), 1);
 }
 
@@ -563,7 +595,7 @@ void ChatBridgeTests::loaderFailureShowsSetupError()
     QVERIFY(bridge.requiredRam().isNull());
     QVERIFY(bridge.availableRam().isNull());
     bridge.setComparison(comparison(QStringLiteral("ctx"), QStringLiteral("A")));
-    QVERIFY(!bridge.ask(QStringLiteral("q")));
+    QCOMPARE(bridge.ask(QStringLiteral("q")), ChatBridge::AskResult::Unavailable);
 }
 
 void ChatBridgeTests::destroyingWhileLoaderRunsJoinsIt()
@@ -672,7 +704,7 @@ void ChatBridgeTests::reloadIsRefusedWhileLoadingOrBusy()
     QTRY_COMPARE(bridge.state(), ChatBridge::State::Ready);
 
     bridge.setComparison(comparison(QStringLiteral("ctx"), QStringLiteral("A")));
-    QVERIFY(bridge.ask(QStringLiteral("q")));
+    QCOMPARE(bridge.ask(QStringLiteral("q")), ChatBridge::AskResult::Sent);
     QTRY_VERIFY(probe->entered.load());
     QVERIFY(!bridge.reloadModel()); // Busy: a reload would cut the answer
     QCOMPARE(bridge.state(), ChatBridge::State::Busy);
@@ -712,7 +744,7 @@ void ChatBridgeTests::failedReloadStaysFailedAndAllowsRetry()
     QTRY_COMPARE(bridge.state(), ChatBridge::State::Failed);
     QVERIFY(first->destroyed.load());
     QCOMPARE(bridge.errorKind(), ChatBridge::ErrorKind::LoadFailed);
-    QVERIFY(!bridge.ask(QStringLiteral("q")));
+    QCOMPARE(bridge.ask(QStringLiteral("q")), ChatBridge::AskResult::Unavailable);
     QVERIFY(bridge.hasContext()); // the comparison survives the reload
 
     QVERIFY(bridge.reloadModel()); // Failed allows a retry
@@ -720,7 +752,7 @@ void ChatBridgeTests::failedReloadStaysFailedAndAllowsRetry()
     QTRY_COMPARE(bridge.state(), ChatBridge::State::Ready);
     QCOMPARE(bridge.contextTokens(), 2048U);
     QSignalSpy finished(&bridge, &ChatBridge::answerFinished);
-    QVERIFY(bridge.ask(QStringLiteral("q")));
+    QCOMPARE(bridge.ask(QStringLiteral("q")), ChatBridge::AskResult::Sent);
     QTRY_COMPARE(finished.count(), 1);
     QVERIFY(third->entered.load());
 }
@@ -796,7 +828,7 @@ void ChatBridgeTests::requestCloseWhileLoadingWaitsForTheLoad()
     QTRY_COMPARE(close_ready.count(), 1);
     QVERIFY(probe->destroyed.load()); // the loaded engine is released, never made Ready
     QCOMPARE(bridge.state(), ChatBridge::State::Closing);
-    QVERIFY(!bridge.ask(QStringLiteral("q")));
+    QCOMPARE(bridge.ask(QStringLiteral("q")), ChatBridge::AskResult::Unavailable);
 }
 
 void ChatBridgeTests::requestCloseWhenReadyClosesAtOnce()
@@ -921,9 +953,9 @@ void ChatBridgeTests::multiTurnKeepsEarlierTurnsInThePrompt()
     QSignalSpy finished(&bridge, &ChatBridge::answerFinished);
     bridge.setComparison(comparison(QStringLiteral("ctx"), QStringLiteral("A")));
 
-    QVERIFY(bridge.ask(QStringLiteral("first question")));
+    QCOMPARE(bridge.ask(QStringLiteral("first question")), ChatBridge::AskResult::Sent);
     QTRY_COMPARE(finished.count(), 1);
-    QVERIFY(bridge.ask(QStringLiteral("second question")));
+    QCOMPARE(bridge.ask(QStringLiteral("second question")), ChatBridge::AskResult::Sent);
     QTRY_COMPARE(finished.count(), 2);
 
     const auto second = probe->prompt(1);
@@ -971,10 +1003,10 @@ void ChatBridgeTests::newChatClearsAndStopsARunningAnswer()
     bridge.setComparison(comparison(QStringLiteral("ctx"), QStringLiteral("A")));
     QCOMPARE(cleared.count(), 0); // the first comparison has nothing to clear
 
-    QVERIFY(bridge.ask(QStringLiteral("first question")));
+    QCOMPARE(bridge.ask(QStringLiteral("first question")), ChatBridge::AskResult::Sent);
     QTRY_COMPARE(finished.count(), 1);
     probe->entered = false; // set again once the worker runs the next request
-    QVERIFY(bridge.ask(QStringLiteral("WAIT-FOR-STOP")));
+    QCOMPARE(bridge.ask(QStringLiteral("WAIT-FOR-STOP")), ChatBridge::AskResult::Sent);
     QCOMPARE(bridge.state(), ChatBridge::State::Busy);
     QTRY_VERIFY(probe->entered.load());
 
@@ -987,7 +1019,7 @@ void ChatBridgeTests::newChatClearsAndStopsARunningAnswer()
     QTest::qWait(50);
     QCOMPARE(finished.count(), 1); // the stopped answer's events are stale
 
-    QVERIFY(bridge.ask(QStringLiteral("next question")));
+    QCOMPARE(bridge.ask(QStringLiteral("next question")), ChatBridge::AskResult::Sent);
     QTRY_COMPARE(finished.count(), 2);
     QVERIFY(probe->prompt(2).find("first question") == std::string::npos);
     QVERIFY(probe->prompt(2).find("remembered answer") == std::string::npos);
@@ -1028,12 +1060,12 @@ void ChatBridgeTests::stopReachesAQuestionQueuedBehindACancelledAnswer()
     QSignalSpy finished(&bridge, &ChatBridge::answerFinished);
     bridge.setComparison(comparison(QStringLiteral("ctx"), QStringLiteral("A")));
 
-    QVERIFY(bridge.ask(QStringLiteral("SLOW-TO-STOP")));
+    QCOMPARE(bridge.ask(QStringLiteral("SLOW-TO-STOP")), ChatBridge::AskResult::Sent);
     QTRY_VERIFY(probe->entered.load());
     bridge.newChat();
     QTRY_VERIFY(probe->stop_seen.load()); // the old answer is stopped but has not returned yet
 
-    QVERIFY(bridge.ask(QStringLiteral("second question")));
+    QCOMPARE(bridge.ask(QStringLiteral("second question")), ChatBridge::AskResult::Sent);
     QCOMPARE(bridge.state(), ChatBridge::State::Busy);
     bridge.stop();
     release_first->store(true);
@@ -1055,7 +1087,7 @@ void ChatBridgeTests::comparisonChangeClearsTheChatButAReloadOfTheSameDoesNot()
     QSignalSpy finished(&bridge, &ChatBridge::answerFinished);
     QSignalSpy cleared(&bridge, &ChatBridge::chatCleared);
     bridge.setComparison(comparison(QStringLiteral("ctx"), QStringLiteral("HAM|VER|3")));
-    QVERIFY(bridge.ask(QStringLiteral("q1")));
+    QCOMPARE(bridge.ask(QStringLiteral("q1")), ChatBridge::AskResult::Sent);
     QTRY_COMPARE(finished.count(), 1);
 
     // The same selection loading again (no document, then the document) keeps the chat.
@@ -1071,7 +1103,7 @@ void ChatBridgeTests::comparisonChangeClearsTheChatButAReloadOfTheSameDoesNot()
     QCOMPARE(bridge.messages()->rowCount(), 0);
     bridge.setComparison(comparison(QStringLiteral("ctx 4"), QStringLiteral("HAM|VER|4")));
     QCOMPARE(cleared.count(), 1);
-    QVERIFY(bridge.ask(QStringLiteral("q2")));
+    QCOMPARE(bridge.ask(QStringLiteral("q2")), ChatBridge::AskResult::Sent);
     QTRY_COMPARE(finished.count(), 2);
     QVERIFY(probe->prompt(1).find("q1") == std::string::npos);
     QVERIFY(probe->prompt(1).find("CONTEXT\nctx 4") != std::string::npos);
@@ -1085,11 +1117,11 @@ void ChatBridgeTests::promptOverflowIsAnInlineErrorAndKeepsTheChat()
     ChatBridge bridge(make_engine(probe, numbered_answers(probe)), QStringLiteral("fake"), nullptr, 1200);
     QSignalSpy finished(&bridge, &ChatBridge::answerFinished);
     bridge.setComparison(comparison(QStringLiteral("small"), QStringLiteral("A")));
-    QVERIFY(bridge.ask(QStringLiteral("q1")));
+    QCOMPARE(bridge.ask(QStringLiteral("q1")), ChatBridge::AskResult::Sent);
     QTRY_COMPARE(finished.count(), 1);
 
     bridge.setComparison(comparison(QString(2000, QLatin1Char('x')), QStringLiteral("A")));
-    QVERIFY(bridge.ask(QStringLiteral("q2"))); // taken: the answer is an inline error
+    QCOMPARE(bridge.ask(QStringLiteral("q2")), ChatBridge::AskResult::Sent); // taken: the answer is an inline error
     QCOMPARE(bridge.state(), ChatBridge::State::Ready);
     QTRY_COMPARE(finished.count(), 2); // queued, so the v0.1 panel has added its pending row first
     QCOMPARE(finished.at(1).at(0).value<ChatBridge::Outcome>(), ChatBridge::Outcome::ContextOverflow);
@@ -1113,7 +1145,7 @@ void ChatBridgeTests::promptOverflowIsAnInlineErrorAndKeepsTheChat()
 
     // The failed retry forgot nothing: the next question still carries the first exchange.
     bridge.setComparison(comparison(QStringLiteral("small"), QStringLiteral("A")));
-    QVERIFY(bridge.ask(QStringLiteral("q3")));
+    QCOMPARE(bridge.ask(QStringLiteral("q3")), ChatBridge::AskResult::Sent);
     QTRY_COMPARE(finished.count(), 4);
     const auto next = probe->prompt(1);
     QVERIFY(next.find("q1") != std::string::npos);
@@ -1130,18 +1162,19 @@ void ChatBridgeTests::staleOverflowIsDroppedAfterNewChatOrComparison()
     const auto too_large = QString(2000, QLatin1Char('x'));
 
     bridge.setComparison(comparison(too_large, QStringLiteral("A")));
-    QVERIFY(bridge.ask(QStringLiteral("q1"))); // an inline Overflow, reported after this returns
+    // An inline Overflow, reported after this returns.
+    QCOMPARE(bridge.ask(QStringLiteral("q1")), ChatBridge::AskResult::Sent);
     bridge.newChat();
     QTest::qWait(30);
     QCOMPARE(finished.count(), 0);
 
-    QVERIFY(bridge.ask(QStringLiteral("q2")));
+    QCOMPARE(bridge.ask(QStringLiteral("q2")), ChatBridge::AskResult::Sent);
     bridge.setComparison(comparison(too_large, QStringLiteral("B")));
     QTest::qWait(30);
     QCOMPARE(finished.count(), 0);
 
     // Still reported when nothing intervenes.
-    QVERIFY(bridge.ask(QStringLiteral("q3")));
+    QCOMPARE(bridge.ask(QStringLiteral("q3")), ChatBridge::AskResult::Sent);
     QTRY_COMPARE(finished.count(), 1);
     QCOMPARE(outcome_of(finished, 0), ChatBridge::Outcome::ContextOverflow);
 }
@@ -1154,8 +1187,8 @@ void ChatBridgeTests::pendingOverflowIsDroppedAfterANewerQuestion()
     QSignalSpy finished(&bridge, &ChatBridge::answerFinished);
     bridge.setComparison(comparison(QString(2000, QLatin1Char('x')), QStringLiteral("A")));
 
-    QVERIFY(bridge.ask(QStringLiteral("q1"))); // Overflow, reported after this returns
-    QVERIFY(bridge.ask(QStringLiteral("q2"))); // Ready again at once: a newer Overflow
+    QCOMPARE(bridge.ask(QStringLiteral("q1")), ChatBridge::AskResult::Sent); // Overflow, reported after this returns
+    QCOMPARE(bridge.ask(QStringLiteral("q2")), ChatBridge::AskResult::Sent); // Ready again at once: a newer Overflow
     QTRY_COMPARE(finished.count(), 1);
     QTest::qWait(30);
     QCOMPARE(finished.count(), 1);
@@ -1185,9 +1218,9 @@ void ChatBridgeTests::engineOverflowCanBeRetriedWithoutOlderTurns()
     QSignalSpy finished(&bridge, &ChatBridge::answerFinished);
     bridge.setComparison(comparison(QStringLiteral("ctx"), QStringLiteral("A")));
     QVERIFY(!bridge.retryWithoutOlder()); // nothing to retry
-    QVERIFY(bridge.ask(QStringLiteral("q1")));
+    QCOMPARE(bridge.ask(QStringLiteral("q1")), ChatBridge::AskResult::Sent);
     QTRY_COMPARE(finished.count(), 1);
-    QVERIFY(bridge.ask(QStringLiteral("SECOND-Q")));
+    QCOMPARE(bridge.ask(QStringLiteral("SECOND-Q")), ChatBridge::AskResult::Sent);
     QTRY_COMPARE(finished.count(), 2);
     QCOMPARE(finished.at(1).at(0).value<ChatBridge::Outcome>(), ChatBridge::Outcome::ContextOverflow);
 
@@ -1230,14 +1263,14 @@ void ChatBridgeTests::emptyAnswerIsAnInlineErrorAndNotRemembered()
                       QStringLiteral("fake"));
     QSignalSpy finished(&bridge, &ChatBridge::answerFinished);
     bridge.setComparison(comparison(QStringLiteral("ctx"), QStringLiteral("A")));
-    QVERIFY(bridge.ask(QStringLiteral("EMPTY-PLEASE")));
+    QCOMPARE(bridge.ask(QStringLiteral("EMPTY-PLEASE")), ChatBridge::AskResult::Sent);
     QTRY_COMPARE(finished.count(), 1);
     const auto& messages = *bridge.messages();
     QCOMPARE(row_value(messages, 1, ChatMessageModel::ErrorKindRole).value<ChatMessageModel::ErrorKind>(),
              ChatMessageModel::ErrorKind::Empty);
     QVERIFY(row_value(messages, 1, ChatMessageModel::TextRole).toString().isEmpty());
 
-    QVERIFY(bridge.ask(QStringLiteral("again")));
+    QCOMPARE(bridge.ask(QStringLiteral("again")), ChatBridge::AskResult::Sent);
     QTRY_COMPARE(finished.count(), 2);
     QVERIFY(probe->prompt(1).find("EMPTY-PLEASE") == std::string::npos);
 }
@@ -1263,7 +1296,7 @@ void ChatBridgeTests::stoppedAnswerIsMarkedAndNotRemembered()
         QStringLiteral("fake"));
     QSignalSpy finished(&bridge, &ChatBridge::answerFinished);
     bridge.setComparison(comparison(QStringLiteral("ctx"), QStringLiteral("A")));
-    QVERIFY(bridge.ask(QStringLiteral("STREAM-UNTIL-STOP")));
+    QCOMPARE(bridge.ask(QStringLiteral("STREAM-UNTIL-STOP")), ChatBridge::AskResult::Sent);
     const auto& messages = *bridge.messages();
     QTRY_COMPARE(row_value(messages, 1, ChatMessageModel::TextRole).toString(), QStringLiteral("partial"));
     QVERIFY(row_value(messages, 1, ChatMessageModel::StreamingRole).toBool());
@@ -1273,7 +1306,7 @@ void ChatBridgeTests::stoppedAnswerIsMarkedAndNotRemembered()
     QVERIFY(!row_value(messages, 1, ChatMessageModel::StreamingRole).toBool());
     QCOMPARE(row_value(messages, 1, ChatMessageModel::TextRole).toString(), QStringLiteral("partial"));
 
-    QVERIFY(bridge.ask(QStringLiteral("next")));
+    QCOMPARE(bridge.ask(QStringLiteral("next")), ChatBridge::AskResult::Sent);
     QTRY_COMPARE(finished.count(), 2);
     QVERIFY(probe->prompt(1).find("STREAM-UNTIL-STOP") == std::string::npos);
 }
@@ -1288,7 +1321,7 @@ void ChatBridgeTests::generationFailureIsAnInlineError()
         QStringLiteral("fake"));
     QSignalSpy finished(&bridge, &ChatBridge::answerFinished);
     bridge.setComparison(comparison(QStringLiteral("ctx"), QStringLiteral("A")));
-    QVERIFY(bridge.ask(QStringLiteral("q")));
+    QCOMPARE(bridge.ask(QStringLiteral("q")), ChatBridge::AskResult::Sent);
     QTRY_COMPARE(finished.count(), 1);
     QCOMPARE(finished.at(0).at(0).value<ChatBridge::Outcome>(), ChatBridge::Outcome::Error);
     const auto& messages = *bridge.messages();
@@ -1348,7 +1381,7 @@ void ChatBridgeTests::reloadWaitsForAStoppedAnswerToFinish()
     QSignalSpy finishing(&bridge, &ChatBridge::answerFinishingChanged);
 
     bridge.setComparison(comparison(QStringLiteral("ctx"), QStringLiteral("A")));
-    QVERIFY(bridge.ask(QStringLiteral("q")));
+    QCOMPARE(bridge.ask(QStringLiteral("q")), ChatBridge::AskResult::Sent);
     QTRY_VERIFY(probe->entered.load());
     QVERIFY(bridge.answerFinishing());
     bridge.newChat();
@@ -1382,7 +1415,7 @@ void ChatBridgeTests::failedReloadKeepsTheConversation()
     QSignalSpy finished(&bridge, &ChatBridge::answerFinished);
     QSignalSpy cleared(&bridge, &ChatBridge::chatCleared);
     bridge.setComparison(comparison(QStringLiteral("ctx"), QStringLiteral("A")));
-    QVERIFY(bridge.ask(QStringLiteral("before reload")));
+    QCOMPARE(bridge.ask(QStringLiteral("before reload")), ChatBridge::AskResult::Sent);
     QTRY_COMPARE(finished.count(), 1);
 
     QVERIFY(bridge.reloadModel());
@@ -1393,7 +1426,7 @@ void ChatBridgeTests::failedReloadKeepsTheConversation()
     QCOMPARE(bridge.messages()->rowCount(), 2);
     QCOMPARE(cleared.count(), 0);
 
-    QVERIFY(bridge.ask(QStringLiteral("after reload")));
+    QCOMPARE(bridge.ask(QStringLiteral("after reload")), ChatBridge::AskResult::Sent);
     QTRY_COMPARE(finished.count(), 2);
     const auto prompt = third->prompt(0);
     QVERIFY(prompt.find("before reload") != std::string::npos);
@@ -1416,9 +1449,9 @@ void ChatBridgeTests::promptAndSamplingFollowTheSettings()
     QSignalSpy finished(&bridge, &ChatBridge::answerFinished);
     bridge.setComparison(
         comparison(QStringLiteral("solo ctx"), QStringLiteral("HAM|-|3"), assistant::ContextMode::Solo));
-    QVERIFY(bridge.ask(QStringLiteral("q1")));
+    QCOMPARE(bridge.ask(QStringLiteral("q1")), ChatBridge::AskResult::Sent);
     QTRY_COMPARE(finished.count(), 1);
-    QVERIFY(bridge.ask(QStringLiteral("q2")));
+    QCOMPARE(bridge.ask(QStringLiteral("q2")), ChatBridge::AskResult::Sent);
     QTRY_COMPARE(finished.count(), 2);
 
     // The prompt is exactly what Conversation builds from the GUI system text for this mode and style.

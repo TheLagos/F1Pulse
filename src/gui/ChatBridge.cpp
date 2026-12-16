@@ -264,25 +264,35 @@ void ChatBridge::setComparison(const ComparisonContext& comparison)
     emit contextBudgetChanged();
 }
 
-bool ChatBridge::ask(const QString& question)
+auto ChatBridge::ask(const QString& question) -> AskResult
 {
     if (m_shut_down || m_state != State::Ready || !m_service || !m_comparison.doc || is_blank(question))
     {
-        return false;
+        return AskResult::Unavailable;
     }
     const QByteArray utf8 = question.toUtf8();
     if (static_cast<std::size_t>(utf8.size()) > max_question_bytes)
     {
-        return false;
+        return AskResult::TooLong;
     }
 
     const auto settings = answerSettings();
     m_conversation.set_system(systemText());
     const auto built = m_conversation.build_prompt(utf8.toStdString(), m_context_tokens, settings.sampling.max_tokens,
                                                    settings.history_turns);
-    if (built && !submit(*built, settings.sampling))
+    if (built)
     {
-        return false;
+        switch (submit(*built, settings.sampling))
+        {
+        case services::SubmitStatus::Accepted:
+            break;
+        case services::SubmitStatus::QueueFull:
+            return AskResult::QueueFull;
+        case services::SubmitStatus::Closed:
+            return AskResult::ServiceClosed;
+        case services::SubmitStatus::InvalidCallback:
+            return AskResult::Unavailable; // submit() always passes a callback
+        }
     }
 
     m_question = utf8.toStdString();
@@ -293,10 +303,10 @@ bool ChatBridge::ask(const QString& question)
     if (!built)
     {
         overflow(QStringLiteral("The question and the lap data do not fit the model's context."));
-        return true;
+        return AskResult::Sent;
     }
     setState(State::Busy);
-    return true;
+    return AskResult::Sent;
 }
 
 void ChatBridge::stop()
@@ -331,7 +341,7 @@ bool ChatBridge::retryWithoutOlder()
         overflow(QStringLiteral("The question and the lap data do not fit the model's context."));
         return true;
     }
-    if (!submit(*built, settings.sampling))
+    if (submit(*built, settings.sampling) != services::SubmitStatus::Accepted)
     {
         return false;
     }
@@ -604,7 +614,8 @@ auto ChatBridge::systemText() const -> std::string
     return assistant::system_instructions(m_comparison.mode, answerSettings().style);
 }
 
-auto ChatBridge::submit(const assistant::BuiltPrompt& prompt, const ai::SamplingParams& sampling) -> bool
+auto ChatBridge::submit(const assistant::BuiltPrompt& prompt, const ai::SamplingParams& sampling)
+    -> services::SubmitStatus
 {
     const auto request_id = m_next_request_id++;
     std::stop_source request_stop;
@@ -619,7 +630,7 @@ auto ChatBridge::submit(const assistant::BuiltPrompt& prompt, const ai::Sampling
                                           request_stop);
     if (status != services::SubmitStatus::Accepted)
     {
-        return false;
+        return status;
     }
     if (++m_unfinished_requests == 1)
     {
@@ -628,7 +639,7 @@ auto ChatBridge::submit(const assistant::BuiltPrompt& prompt, const ai::Sampling
     m_current_request_id = request_id;
     m_request_stop = std::move(request_stop);
     m_answer_timer.start();
-    return true;
+    return status;
 }
 
 void ChatBridge::overflow(const QString& detail)
