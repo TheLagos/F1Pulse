@@ -27,6 +27,8 @@ using LapOutcome = std::expected<LapView, std::string>;
 
 constexpr auto unavailable = "unavailable";
 constexpr std::string_view race_title = "2024 British GP · Race";
+// How far before a trace's first sample or past its last one positionAt() still holds the dot at that sample.
+constexpr double position_hold_m = 50.0;
 
 auto to_qstring(std::string_view text) -> QString
 {
@@ -753,10 +755,24 @@ QVariant TelemetryController::positionAt(const QString& driver, double distance)
     {
         return {};
     }
-    // Past the driver's last sample the dot stays there: one trace can end a few metres before the other one, and the
-    // map would otherwise drop that driver's dot at the end of the lap. NaN fails the comparison and stays null.
+    // Up to position_hold_m before the driver's first sample or past the last one, the dot stays at that sample: one
+    // trace can start or end a few metres from the other, and the map would otherwise drop that driver's dot there.
+    // Further out the car was not recorded, so there is no position. NaN fails every comparison and stays null.
+    const auto& first = positions->points.front();
     const auto& last = positions->points.back();
-    const auto at = distance > last.distance_m ? std::optional{last} : telemetry::point_at(*positions, distance);
+    std::optional<telemetry::TrackPoint> at;
+    if (distance < first.distance_m)
+    {
+        at = distance >= first.distance_m - position_hold_m ? std::optional{first} : std::nullopt;
+    }
+    else if (distance > last.distance_m)
+    {
+        at = distance <= last.distance_m + position_hold_m ? std::optional{last} : std::nullopt;
+    }
+    else
+    {
+        at = telemetry::point_at(*positions, distance);
+    }
     return at ? QVariant(point_map(to_unit(*m_view->frame, at->x, at->y))) : QVariant();
 }
 

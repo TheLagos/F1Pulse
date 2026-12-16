@@ -183,8 +183,9 @@ class TelemetryController final : public QObject
     /// Supersedes any comparison still loading.
     Q_INVOKABLE void select(const QString& driver_a, const QString& driver_b, int lap);
 
-    /// Where `driver` (A or B) was at `distance` metres, as {x, y} in trackOutline's frame. Past the driver's last
-    /// sample it is that sample. Null for another driver, without positions, or before the first sample.
+    /// Where `driver` (A or B) was at `distance` metres, as {x, y} in trackOutline's frame. Up to 50 m before the
+    /// driver's first sample or past the last one it is that sample. Null further out, for NaN, for another driver,
+    /// or without positions.
     Q_INVOKABLE QVariant positionAt(const QString& driver, double distance) const;
 
     /// Idempotent: drops every later result and waits for running pool tasks.
