@@ -551,9 +551,8 @@ Item {
         title: "Choose a Llama 3.x Instruct GGUF file"
         nameFilters: ["GGUF models (*.gguf)", "All files (*)"]
         onAccepted: {
-            // file:///D:/x on Windows, file:///home/x elsewhere
-            const url = decodeURIComponent(selectedFile.toString())
-            const path = Qt.platform.os === "windows" ? url.replace(/^file:\/{3}/, "") : url.replace(/^file:\/{2}/, "")
+            // QUrl::toLocalFile(): D:/x, /home/x, and //server/share/x for a network share.
+            const path = root.settings.localPath(selectedFile)
             const check = root.settings.validateModelFile(path)
             if (!check.ok) {
                 root.fileError = check.error

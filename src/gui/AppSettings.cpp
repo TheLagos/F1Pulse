@@ -420,6 +420,11 @@ void AppSettings::resetToDefaults()
     setCpuThreads(automatic);
 }
 
+QString AppSettings::localPath(const QUrl& url) const
+{
+    return url.isLocalFile() ? url.toLocalFile() : QString();
+}
+
 QVariantMap AppSettings::validateModelFile(const QString& path) const
 {
     if (path.isEmpty())

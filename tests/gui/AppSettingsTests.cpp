@@ -8,6 +8,7 @@
 #include <QSettings>
 #include <QSignalSpy>
 #include <QTemporaryDir>
+#include <QUrl>
 #include <QtTest>
 
 #include <memory>
@@ -72,6 +73,27 @@ class AppSettingsTests final : public QObject
         AppSettings settings(*backing, environment);
         QCOMPARE(settings.appVersion(), QStringLiteral("v0.2"));
         QCOMPARE(settings.backend(), QStringLiteral("CPU"));
+    }
+
+    // Review #8: the file dialog's URL becomes a local path through QUrl, so a network share keeps its host.
+    void a_picked_file_url_becomes_a_local_path()
+    {
+        const auto backing = store();
+        AppSettings settings(*backing, {detected_cores, default_model()});
+#ifdef Q_OS_WIN
+        QCOMPARE(settings.localPath(QUrl(QStringLiteral("file:///D:/models/m.gguf"))),
+                 QStringLiteral("D:/models/m.gguf"));
+        QCOMPARE(settings.localPath(QUrl(QStringLiteral("file:///D:/My%20Models/m.gguf"))),
+                 QStringLiteral("D:/My Models/m.gguf"));
+#else
+        QCOMPARE(settings.localPath(QUrl(QStringLiteral("file:///home/u/m.gguf"))), QStringLiteral("/home/u/m.gguf"));
+        QCOMPARE(settings.localPath(QUrl(QStringLiteral("file:///home/u/My%20Models/m.gguf"))),
+                 QStringLiteral("/home/u/My Models/m.gguf"));
+#endif
+        // A UNC path: the regex the view used turned this into file://server/... and the check said not found.
+        QCOMPARE(settings.localPath(QUrl(QStringLiteral("file://server/share/m.gguf"))),
+                 QStringLiteral("//server/share/m.gguf"));
+        QVERIFY(settings.localPath(QUrl(QStringLiteral("https://example.com/m.gguf"))).isEmpty());
     }
 
     // Item 11: a stored relative path never depends on the working directory.
