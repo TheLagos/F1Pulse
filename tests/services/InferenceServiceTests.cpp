@@ -737,7 +737,6 @@ TEST_CASE("F02 backend exceptions preserve terminal events and leave later work 
     CHECK(events.back().request == "next");
     CHECK(std::holds_alternative<ai::Done>(events.back().event));
 }
-} // namespace
 
 TEST_CASE("T09 a caller's stop source cancels exactly its own request, queued or active")
 {
@@ -795,3 +794,27 @@ TEST_CASE("T09 a caller's stop source cancels exactly its own request, queued or
     CHECK(events[3].request == "D");
     CHECK(std::holds_alternative<ai::Done>(events[3].event));
 }
+
+TEST_CASE("T10 a stop source without stop state is replaced, so the request can still be cancelled")
+{
+    std::vector<Call> calls;
+    EventLog log;
+    bool stoppable = false;
+    InferenceService service(
+        std::make_unique<FakeEngine>(calls,
+                                     [&](std::string_view, const ai::CallbackFunction& callback, std::stop_token stop)
+                                     {
+                                         stoppable = stop.stop_possible();
+                                         complete(callback, stop);
+                                     }));
+
+    REQUIRE(service.submit("A", {}, log.callback("A"), std::stop_source{std::nostopstate}) == SubmitStatus::Accepted);
+    log.wait_for_terminal("A");
+    service.shutdown();
+
+    REQUIRE(calls.size() == 1);
+    CHECK(stoppable); // the engine got a token that a stop request can reach
+    REQUIRE(log.events().size() == 1);
+    CHECK(std::holds_alternative<ai::Done>(log.events()[0].event));
+}
+} // namespace
