@@ -121,6 +121,7 @@ class TelemetryControllerTests final : public QObject
     void sectorBarMatchesTheTimingRows();
     void driverBWithoutTraceLooksSolo();
     void trackOutlineAndPositionsAreNormalised();
+    void positionPastTheLastSampleIsTheLastSample();
     void unavailableDriverIsListedWithItsReason();
     void driverNamesComeFromTheDriverList();
     void lapDistanceIsNullWhenNoSeriesHasSamples();
@@ -627,14 +628,15 @@ void TelemetryControllerTests::trackOutlineAndPositionsAreNormalised()
     const double source_angle = std::atan2(500.0 / 2400.0, 1000.0 / 1800.0);
     QVERIFY(std::abs(ticks.at(0).toMap().value(QStringLiteral("angle")).toDouble() + source_angle) < 1e-6);
 
-    // positionAt: inclusive at both ends of the lap, null outside it, per driver, in A's frame.
+    // positionAt: inclusive at both ends of the lap, null before it, the last sample after it, per driver, in A's
+    // frame.
     QVERIFY(near(point(controller.positionAt(QStringLiteral("HAM"), 0.0)), {0.0, 0.75}));
     QVERIFY(near(point(controller.positionAt(QStringLiteral("HAM"), 5800.0)), {0.0, 0.25}));
     QVERIFY(near(point(controller.positionAt(QStringLiteral("HAM"), 900.0)), {0.5, 0.75}));
     // One known point maps to the same spot through the outline and positionAt: source (1000, 500) at 4,200 m.
     QVERIFY(near(point(controller.positionAt(QStringLiteral("HAM"), 4200.0)), point(outline.at(2))));
     QVERIFY(controller.positionAt(QStringLiteral("HAM"), -0.1).isNull());
-    QVERIFY(controller.positionAt(QStringLiteral("HAM"), 5800.1).isNull());
+    QVERIFY(near(point(controller.positionAt(QStringLiteral("HAM"), 5800.1)), {0.0, 0.25}));
     QVERIFY(near(point(controller.positionAt(QStringLiteral("VER"), 0.0)), {0.5, 0.75}));
     QVERIFY(controller.positionAt(QStringLiteral("XXX"), 0.0).isNull());
 
@@ -651,6 +653,28 @@ void TelemetryControllerTests::trackOutlineAndPositionsAreNormalised()
     QTRY_COMPARE(controller.state(), State::Ready);
     QVERIFY(!controller.positionAt(QStringLiteral("HAM"), 0.0).isNull());
     QVERIFY(controller.positionAt(QStringLiteral("VER"), 0.0).isNull());
+}
+
+// Owner check, 2024 British GP lap 52: VER's samples end at 5,807 m, HAM's at 5,819 m. With the cursor between the
+// two, the map still draws VER's dot, at VER's last sample; the chart readouts keep showing "—" there.
+void TelemetryControllerTests::positionPastTheLastSampleIsTheLastSample()
+{
+    RaceDir race;
+    race.write("HAM/3_tel.json", rich_trace); // ends at 5,800 m
+    race.write("VER/3_tel.json", R"({"tel":{"time":[0,29,65,89],"distance":[0,1800,4200,5700],
+        "speed":[300,310,305,290],"throttle":[100,60,100,90],"brake":[0,1,0,0],
+        "x":[500,1000,1000,200],"y":[0,0,500,500]}})");
+    TelemetryController controller(race.root());
+    QTRY_COMPARE(controller.state(), State::Ready);
+
+    const QPointF ver_last{0.2, 0.25}; // source (200, 500) in HAM's 1,000-wide frame, y flipped
+    QVERIFY(near(point(controller.positionAt(QStringLiteral("VER"), 5700.0)), ver_last));
+    QVERIFY(near(point(controller.positionAt(QStringLiteral("VER"), 5750.0)), ver_last));
+    QVERIFY(near(point(controller.positionAt(QStringLiteral("VER"), 5800.0)), ver_last));
+    QVERIFY(near(point(controller.positionAt(QStringLiteral("HAM"), 5800.0)), {0.0, 0.25}));
+    // Before the first sample and for a non-number there is still no position.
+    QVERIFY(controller.positionAt(QStringLiteral("VER"), -0.1).isNull());
+    QVERIFY(controller.positionAt(QStringLiteral("VER"), std::nan("")).isNull());
 }
 
 // E2 / S03

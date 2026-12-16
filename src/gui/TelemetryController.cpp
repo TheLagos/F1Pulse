@@ -749,11 +749,14 @@ QVariant TelemetryController::positionAt(const QString& driver, double distance)
     {
         positions = &m_view->positions_b;
     }
-    if (!positions)
+    if (!positions || positions->points.empty())
     {
         return {};
     }
-    const auto at = telemetry::point_at(*positions, distance);
+    // Past the driver's last sample the dot stays there: one trace can end a few metres before the other one, and the
+    // map would otherwise drop that driver's dot at the end of the lap. NaN fails the comparison and stays null.
+    const auto& last = positions->points.back();
+    const auto at = distance > last.distance_m ? std::optional{last} : telemetry::point_at(*positions, distance);
     return at ? QVariant(point_map(to_unit(*m_view->frame, at->x, at->y))) : QVariant();
 }
 
