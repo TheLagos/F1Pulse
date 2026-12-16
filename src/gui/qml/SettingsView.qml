@@ -7,7 +7,7 @@ import QtQuick.Layouts
 
 // The drawer's Settings view (STATES S14-S16, E13, E14; UI-SPEC §7). Header and footer stay; the body scrolls.
 // Answer settings apply to the next question at once. Model settings (file, context, threads) apply only through
-// "Apply and reload model", which ChatBridge refuses while an answer is generated.
+// "Apply and reload model", which ChatBridge refuses while an answer is generated or a stopped one still finishes.
 Item {
     id: root
 
@@ -17,7 +17,8 @@ Item {
 
     signal reloadStarted() // Main shows the S16 toast while the new model loads
 
-    readonly property bool canApply: settings.pendingModelChange
+    // Not while a stopped answer still returns from the engine: the reload would wait for it on the GUI thread.
+    readonly property bool canApply: settings.pendingModelChange && !chat.answerFinishing
                                      && (chat.state === ChatBridge.State.Ready || chat.state === ChatBridge.State.Failed)
     property string fileError // E14: the picked file was refused; nothing changed
 
@@ -487,6 +488,11 @@ Item {
                         enabled: root.canApply
                         text: "Apply and reload model"
                         onClicked: root.apply()
+                    }
+                    Hint {
+                        visible: root.settings.pendingModelChange && root.chat.answerFinishing
+                                 && root.chat.state !== ChatBridge.State.Busy
+                        text: "Waiting for the stopped answer to finish."
                     }
                 }
             }

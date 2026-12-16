@@ -238,6 +238,11 @@ auto ChatBridge::closingWaitsForLoad() const -> bool
     return m_closing_waits_for_load;
 }
 
+auto ChatBridge::answerFinishing() const -> bool
+{
+    return m_unfinished_requests > 0;
+}
+
 auto ChatBridge::contextTokens() const -> std::uint32_t
 {
     return m_context_tokens;
@@ -339,15 +344,15 @@ bool ChatBridge::retryWithoutOlder()
 
 bool ChatBridge::reloadModel()
 {
-    if (m_shut_down || !m_engine_loader || !m_settings || (m_state != State::Ready && m_state != State::Failed))
+    if (m_shut_down || !m_engine_loader || !m_settings || (m_state != State::Ready && m_state != State::Failed) ||
+        answerFinishing())
     {
-        return false;
+        return false; // a stopped answer still returning from the engine would make shutdown() wait on this thread
     }
     m_current_request_id = 0;
     if (m_service)
     {
-        // Joins the worker. It is idle unless an answer stopped by New chat or a comparison change is still
-        // returning from the engine; then this waits on the GUI thread for that request to end.
+        // Joins the worker, which is idle: every submitted request has sent its terminal event.
         m_service->shutdown();
         m_service.reset(); // releases the engine here, on the GUI thread, before the next model loads
     }
@@ -505,6 +510,16 @@ void ChatBridge::onLoaded(std::uint64_t load_id, LoadResult result)
 
 void ChatBridge::onEvent(std::uint64_t request_id, const ai::GenerationEvent& event)
 {
+    // Every terminal event ends its request, stale or not: Done, Failed, and Cancelled, which also covers a request
+    // stopped by its caller or skipped by a closing service.
+    if (!std::holds_alternative<ai::TextChunk>(event) && m_unfinished_requests > 0)
+    {
+        --m_unfinished_requests;
+        if (m_unfinished_requests == 0)
+        {
+            emit answerFinishingChanged();
+        }
+    }
     if (m_shut_down || request_id != m_current_request_id)
     {
         return; // T3: stale request
@@ -605,6 +620,10 @@ auto ChatBridge::submit(const assistant::BuiltPrompt& prompt, const ai::Sampling
     if (status != services::SubmitStatus::Accepted)
     {
         return false;
+    }
+    if (++m_unfinished_requests == 1)
+    {
+        emit answerFinishingChanged();
     }
     m_current_request_id = request_id;
     m_request_stop = std::move(request_stop);

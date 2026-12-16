@@ -64,6 +64,10 @@ class ChatBridge final : public QObject
     /// stays true after closeReady(): it records how the close began, not that a wait is still running.
     Q_PROPERTY(bool closingWaitsForLoad READ closingWaitsForLoad NOTIFY closingWaitsForLoadChanged)
     Q_PROPERTY(QString liveAnswer READ liveAnswer NOTIFY liveAnswerChanged)
+    /// True while a submitted request has not sent its terminal event, including one that Stop, New chat or a
+    /// comparison change abandoned and that is still returning from the engine (up to about 10 s on CPU). A reload
+    /// is refused meanwhile, so "Apply and reload model" is disabled: it would wait for that request on the GUI thread.
+    Q_PROPERTY(bool answerFinishing READ answerFinishing NOTIFY answerFinishingChanged)
     /// False while no comparison is selected (e.g. a lap is loading): the chat input stays disabled.
     Q_PROPERTY(bool hasContext READ hasContext NOTIFY contextChanged)
     Q_PROPERTY(QString contextLabel READ contextLabel NOTIFY contextChanged)
@@ -140,6 +144,7 @@ class ChatBridge final : public QObject
     auto requiredRam() const -> QVariant;
     auto availableRam() const -> QVariant;
     auto closingWaitsForLoad() const -> bool;
+    auto answerFinishing() const -> bool;
     /// The loaded engine's context size in tokens; 0 while none is loaded.
     auto contextTokens() const -> std::uint32_t;
 
@@ -184,6 +189,7 @@ class ChatBridge final : public QObject
     void modelNameChanged();
     void errorChanged();
     void closingWaitsForLoadChanged();
+    void answerFinishingChanged();
     void closeReady();
     void contextChanged();
     void contextBudgetChanged();
@@ -232,6 +238,7 @@ class ChatBridge final : public QObject
     std::uint64_t m_next_request_id{1};
     std::uint64_t m_current_request_id{0};
     std::stop_source m_request_stop{std::nostopstate}; // stops the submitted request only, queued or running
+    std::size_t m_unfinished_requests{0};              // accepted requests whose terminal event has not arrived yet
     bool m_shut_down{false};
     bool m_closing_waits_for_load{false};
     bool m_close_reported{false};

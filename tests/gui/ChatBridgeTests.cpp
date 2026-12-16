@@ -8,6 +8,7 @@
 #include <QCoreApplication>
 #include <QElapsedTimer>
 #include <QMetaEnum>
+#include <QScopeGuard>
 #include <QSettings>
 #include <QSignalSpy>
 #include <QTemporaryDir>
@@ -259,6 +260,8 @@ class ChatBridgeTests final : public QObject
     void stoppedAnswerIsMarkedAndNotRemembered();
     void generationFailureIsAnInlineError();
     void failedReloadKeepsTheConversation();
+    void reloadWaitsForAStoppedAnswerToFinish_data();
+    void reloadWaitsForAStoppedAnswerToFinish();
     void promptAndSamplingFollowTheSettings();
     void contextSectionsBytesAndBudgetAreExposed();
     void limitsMatchTheFitTest();
@@ -1293,6 +1296,76 @@ void ChatBridgeTests::generationFailureIsAnInlineError()
              ChatMessageModel::ErrorKind::GenerationFailed);
     QCOMPARE(row_value(messages, 1, ChatMessageModel::ErrorDetailRole).toString(), QStringLiteral("decode failed"));
     QVERIFY(!bridge.retryWithoutOlder()); // only an overflow is retried without history
+}
+
+// Review #3: after New chat stops an answer, the state is Ready while the engine still returns from it. A reload then
+// would join the worker on the GUI thread, so it is refused, and answerFinishing (which disables Apply) stays true,
+// until that request's terminal event arrives, whichever it is.
+void ChatBridgeTests::reloadWaitsForAStoppedAnswerToFinish_data()
+{
+    QTest::addColumn<bool>("endsWithError");
+    QTest::newRow("cancelled") << false;
+    QTest::newRow("error") << true;
+}
+
+void ChatBridgeTests::reloadWaitsForAStoppedAnswerToFinish()
+{
+    QFETCH(bool, endsWithError);
+    SettingsFixture fixture;
+    auto probe = std::make_shared<Probe>();
+    std::promise<void> release;
+    auto released = release.get_future().share();
+    Script script =
+        [probe, released, endsWithError](std::string_view, const ai::CallbackFunction& callback, std::stop_token stop)
+    {
+        wait_for_stop(stop);
+        probe->stop_seen = true;
+        released.wait(); // still returning from the engine after the stop
+        if (endsWithError)
+        {
+            callback(ai::Failed{ai::EngineError{ai::EngineErrorCode::DecodeFailed, "decode failed"}});
+        }
+        else
+        {
+            callback(ai::Cancelled{});
+        }
+    };
+    ScriptedLoader loader;
+    loader.results = {[probe, script] { return gui::LoadedEngine{make_engine(probe, script), {}, 4096}; },
+                      [] { return gui::LoadedEngine{make_engine(std::make_shared<Probe>()), {}, 4096}; }};
+    ChatBridge bridge(loader.loader(), fixture.settings);
+    bool released_once = false;
+    const auto unblock = qScopeGuard( // a failed check returns early: free the engine before the bridge joins it
+        [&]
+        {
+            if (!released_once)
+            {
+                release.set_value();
+            }
+        });
+    QTRY_COMPARE(bridge.state(), ChatBridge::State::Ready);
+    QVERIFY(!bridge.answerFinishing());
+    QSignalSpy finishing(&bridge, &ChatBridge::answerFinishingChanged);
+
+    bridge.setComparison(comparison(QStringLiteral("ctx"), QStringLiteral("A")));
+    QVERIFY(bridge.ask(QStringLiteral("q")));
+    QTRY_VERIFY(probe->entered.load());
+    QVERIFY(bridge.answerFinishing());
+    bridge.newChat();
+    QTRY_VERIFY(probe->stop_seen.load());
+    QCOMPARE(bridge.state(), ChatBridge::State::Ready);
+    QVERIFY(bridge.answerFinishing());
+    QVERIFY(!bridge.reloadModel()); // would wait on the GUI thread for the stopped answer
+    QCOMPARE(loader.calls(), std::size_t{1});
+
+    release.set_value();
+    released_once = true;
+    QTRY_VERIFY(!bridge.answerFinishing());
+    QVERIFY(finishing.count() >= 2);
+    QCOMPARE(bridge.state(), ChatBridge::State::Ready); // the stale terminal event changes nothing else
+    QVERIFY(bridge.reloadModel());
+    QTRY_COMPARE(bridge.state(), ChatBridge::State::Ready);
+    QCOMPARE(loader.calls(), std::size_t{2});
 }
 
 void ChatBridgeTests::failedReloadKeepsTheConversation()
