@@ -810,17 +810,20 @@ Item {
             Layout.bottomMargin: Theme.space8
             spacing: Theme.space12
 
+            // Empty in the usual case, where it only pushes the key hint to the right. "Answers use only this
+            // lap's data" lives in the context sheet's footer, where it has room.
             Label {
                 Layout.fillWidth: true
                 text: root.sendError.length > 0 ? root.sendError
                       : root.chat.state === ChatBridge.State.Failed ? "Chat is unavailable until a model loads"
-                      : "Answers use only this lap's data"
+                      : ""
                 wrapMode: root.sendError.length > 0 ? Text.Wrap : Text.NoWrap
                 elide: Text.ElideRight
                 color: root.sendError.length > 0 ? Theme.deltaLoss : Theme.textSecondary
                 font.pixelSize: Theme.fontSmall
             }
             Label {
+                Layout.minimumWidth: implicitWidth // never elided, whatever the row holds
                 visible: root.sendError.length === 0 && root.modelUp
                 text: root.busy ? "Esc to stop" : "Enter to send · Shift+Enter new line"
                 color: Theme.textSecondary

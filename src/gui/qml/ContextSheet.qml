@@ -231,7 +231,8 @@ Popup {
 
             Label {
                 Layout.fillWidth: true
-                text: "Sent with every question"
+                text: "Sent with every question. Answers use only this lap's data."
+                wrapMode: Text.Wrap
                 color: Theme.textSecondary
                 font.pixelSize: Theme.fontSecondary
             }
