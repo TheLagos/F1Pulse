@@ -1045,7 +1045,13 @@ void TelemetryController::buildLapRows()
                                   {QStringLiteral("driver"), QVariant()}};
         }
         const auto timing_a = m_session->recorded_timing(code_a, lap);
-        const auto timing_b = single ? std::nullopt : m_session->recorded_timing(code_b, lap);
+        // Assigned in a branch, not through `single ? std::nullopt : ...`: GCC 13 reports the conditional's copy as
+        // maybe-uninitialized where table_warnings() reads it.
+        std::optional<telemetry::RecordedTiming> timing_b;
+        if (!single)
+        {
+            timing_b = m_session->recorded_timing(code_b, lap);
+        }
         // S04: a pit stop on the lap measures the stop, not the driving.
         std::optional<double> delta;
         if (timing_a && timing_b && !pitted(*timing_a) && !pitted(*timing_b) && finite(timing_a->lap_seconds) &&
