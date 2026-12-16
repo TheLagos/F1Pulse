@@ -522,10 +522,15 @@ void ChatBridge::onEvent(std::uint64_t request_id, const ai::GenerationEvent& ev
 {
     // Every terminal event ends its request, stale or not: Done, Failed, and Cancelled, which also covers a request
     // stopped by its caller or skipped by a closing service.
-    if (!std::holds_alternative<ai::TextChunk>(event) && m_unfinished_requests > 0)
+    if (!std::holds_alternative<ai::TextChunk>(event))
     {
-        --m_unfinished_requests;
         if (m_unfinished_requests == 0)
+        {
+            // The count stays at 0. A count that drifted low would let reloadModel() join a busy worker.
+            qWarning("ChatBridge: request %llu sent more than one final event; the engine broke its contract",
+                     static_cast<unsigned long long>(request_id));
+        }
+        else if (--m_unfinished_requests == 0)
         {
             emit answerFinishingChanged();
         }

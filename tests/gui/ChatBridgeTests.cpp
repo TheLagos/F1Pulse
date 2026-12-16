@@ -8,6 +8,7 @@
 #include <QCoreApplication>
 #include <QElapsedTimer>
 #include <QMetaEnum>
+#include <QRegularExpression>
 #include <QScopeGuard>
 #include <QSettings>
 #include <QSignalSpy>
@@ -263,6 +264,7 @@ class ChatBridgeTests final : public QObject
     void failedReloadKeepsTheConversation();
     void reloadWaitsForAStoppedAnswerToFinish_data();
     void reloadWaitsForAStoppedAnswerToFinish();
+    void anExtraFinalEventIsReported();
     void promptAndSamplingFollowTheSettings();
     void contextSectionsBytesAndBudgetAreExposed();
     void limitsMatchTheFitTest();
@@ -1399,6 +1401,31 @@ void ChatBridgeTests::reloadWaitsForAStoppedAnswerToFinish()
     QVERIFY(bridge.reloadModel());
     QTRY_COMPARE(bridge.state(), ChatBridge::State::Ready);
     QCOMPARE(loader.calls(), std::size_t{2});
+}
+
+// An engine owes one final event per request. A second one finds the unfinished count at 0: the count stays at 0 and a
+// warning names the broken contract, so a drifting count cannot go unnoticed.
+void ChatBridgeTests::anExtraFinalEventIsReported()
+{
+    auto probe = std::make_shared<Probe>();
+    ChatBridge bridge(make_engine(probe,
+                                  [](std::string_view, const ai::CallbackFunction& callback, std::stop_token)
+                                  {
+                                      callback(ai::TextChunk{"answer"});
+                                      callback(ai::Done{});
+                                      callback(ai::Done{}); // breaks the one-final-event contract
+                                  }),
+                      QStringLiteral("fake"));
+    QSignalSpy finished(&bridge, &ChatBridge::answerFinished);
+    bridge.setComparison(comparison(QStringLiteral("ctx"), QStringLiteral("A")));
+
+    QTest::ignoreMessage(QtWarningMsg, QRegularExpression(QStringLiteral("more than one final event")));
+    QCOMPARE(bridge.ask(QStringLiteral("q")), ChatBridge::AskResult::Sent);
+    QTRY_COMPARE(finished.count(), 1);
+    QTRY_VERIFY(!bridge.answerFinishing());
+    QTest::qWait(20); // the second Done is queued behind the first
+    QVERIFY(!bridge.answerFinishing());
+    QCOMPARE(finished.count(), 1);
 }
 
 void ChatBridgeTests::failedReloadKeepsTheConversation()
