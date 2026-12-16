@@ -88,8 +88,11 @@ void TrackMapTests::labelsArePlacedOnceAndNotOnCursorMoves()
     paint(map);
     QCOMPARE(map.labelPlacements(), std::size_t{4});
 
+    // A new family, not a new point size: a font set in pixels has no point size to change.
     QFont font = QGuiApplication::font();
-    font.setPointSizeF(font.pointSizeF() + 1.0);
+    const QString family = QStringLiteral("F1Pulse Test Family");
+    QVERIFY(font.family() != family);
+    font.setFamily(family);
     QGuiApplication::setFont(font);
     paint(map);
     paint(map);
