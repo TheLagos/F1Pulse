@@ -695,6 +695,8 @@ Rectangle {
         }
         Label {
             Layout.fillWidth: true
+            // The surname comes from the race's drivers.json as it stands: plain text, never markup.
+            textFormat: Text.PlainText
             text: parent.row.none ? parent.row.text : parent.row.name ?? ""
             color: parent.row.none ? Theme.textPrimary : Theme.textSecondary
             font.pixelSize: Theme.fontBody
