@@ -4,6 +4,7 @@
 
 #include <QFutureWatcher>
 #include <QPointF>
+#include <QRegularExpression>
 #include <QVariantMap>
 #include <QtConcurrent/QtConcurrentRun>
 
@@ -26,6 +27,8 @@ using LapOutcome = std::expected<LapView, std::string>;
 
 constexpr auto unavailable = "unavailable";
 constexpr std::string_view race_title = "2024 British GP · Race";
+// How far before a trace's first sample or past its last one positionAt() still holds the dot at that sample.
+constexpr double position_hold_m = 50.0;
 
 auto to_qstring(std::string_view text) -> QString
 {
@@ -176,7 +179,7 @@ auto track_frame(const std::optional<telemetry::Bounds>& bounds) -> std::optiona
     {
         return std::nullopt;
     }
-    return TrackFrame{bounds->min_x, bounds->min_y, scale, (1.0 - width / scale) / 2.0, (1.0 - height / scale) / 2.0};
+    return TrackFrame{bounds->min_x, bounds->max_y, scale, (1.0 - width / scale) / 2.0, (1.0 - height / scale) / 2.0};
 }
 
 auto build_lap_view(const SessionPtr& session, const std::string& code_a, const std::string& code_b, int lap)
@@ -232,7 +235,7 @@ auto build_lap_view(const SessionPtr& session, const std::string& code_a, const 
             {
                 if (series && !series->distance_m.empty())
                 {
-                    view.lap_distance_m = std::max(view.lap_distance_m, series->distance_m.back());
+                    view.lap_distance_m = std::max(view.lap_distance_m.value_or(0.0), series->distance_m.back());
                 }
             }
         }
@@ -363,48 +366,104 @@ auto summary_row(const QString& label, const QString& a, const QVariant& b, cons
             {QStringLiteral("hint"), hint}};
 }
 
-auto lap_tag(const telemetry::LapMetrics& lap) -> std::string
+/// A diagnostic in words for the warnings tooltip (S18B); the code names stay in the chat context and the CLI.
+auto diagnostic_text(telemetry::DiagnosticCode code) -> std::string_view
 {
-    return std::format("{} L{}", lap.key.driver_code, lap.key.lap_number);
+    using telemetry::DiagnosticCode;
+    switch (code)
+    {
+    case DiagnosticCode::MissingDriverRow:
+        return "Lap missing from the driver's timing file";
+    case DiagnosticCode::ExtraDriverRow:
+        return "Extra lap in the driver's timing file";
+    case DiagnosticCode::InvalidDriverRow:
+        return "Unreadable row in the driver's timing file";
+    case DiagnosticCode::DuplicateDriverRow:
+        return "Lap listed twice in the driver's timing file";
+    case DiagnosticCode::TimingMismatch:
+        return "Lap time differs between the timing files";
+    case DiagnosticCode::InvalidTime:
+        return "Invalid time in telemetry";
+    case DiagnosticCode::InvalidDistance:
+        return "Invalid distance in telemetry";
+    case DiagnosticCode::InvalidSpeed:
+        return "Invalid speed in telemetry";
+    case DiagnosticCode::InvalidThrottle:
+        return "Invalid throttle in telemetry";
+    case DiagnosticCode::InvalidBrake:
+        return "Invalid brake in telemetry";
+    case DiagnosticCode::SamplingGap:
+        return "Sampling gap in telemetry";
+    case DiagnosticCode::InsufficientSamples:
+        return "Too few telemetry samples";
+    case DiagnosticCode::InsufficientCoverage:
+        return "Telemetry covers too little of the lap";
+    case DiagnosticCode::NegativeDistance:
+        return "Negative distance in telemetry";
+    case DiagnosticCode::RepeatedDistance:
+        return "Repeated distance in telemetry";
+    case DiagnosticCode::DecreasingDistance:
+        return "Distance goes backwards in telemetry";
+    case DiagnosticCode::MissingSector:
+        return "Sector time missing";
+    case DiagnosticCode::TraceDurationMismatch:
+        return "Telemetry length differs from the lap time";
+    case DiagnosticCode::FirstLapAnomaly:
+        return "Opening lap: timing starts from the grid";
+    case DiagnosticCode::MalformedValue:
+        return "Unreadable value in an extra telemetry column";
+    }
+    return "Data warning";
 }
 
-void add_lap_warnings(const telemetry::LapMetrics& lap, const ChartSeries& speed, const ChartSeries& throttle,
-                      const ChartSeries& brake, bool is_a, QStringList& warnings)
+/// One lap's warnings in words, without the driver: the tooltip groups them under it.
+auto lap_warnings(const telemetry::LapMetrics& lap, const ChartSeries& speed, const ChartSeries& throttle,
+                  const ChartSeries& brake, bool is_a) -> QStringList
 {
-    const auto tag = lap_tag(lap);
+    QStringList warnings;
     for (const auto& diagnostic : lap.diagnostics)
     {
-        auto text = std::format("{} · {}", tag, telemetry::to_string(diagnostic.code));
-        if (!diagnostic.field.empty())
+        // The field only where the text does not already name it: "Sector time missing (S1)", not "Negative
+        // distance in telemetry (distance)".
+        auto text = to_qstring(diagnostic_text(diagnostic.code));
+        auto field = to_qstring(diagnostic.field);
+        if (!field.isEmpty() && !text.contains(field, Qt::CaseInsensitive))
         {
-            text += std::format(" · {}", diagnostic.field);
+            static const QRegularExpression sector(QStringLiteral("^s[1-3]$"));
+            text += QStringLiteral(" (%1)").arg(sector.match(field).hasMatch() ? field.toUpper() : field);
         }
-        warnings << to_qstring(text);
+        warnings << text;
     }
     if (!lap.clean_timing)
     {
-        warnings << to_qstring(std::format("{} · timing not clean (deleted, pit or missing time)", tag));
+        warnings << QStringLiteral("Lap time not clean (deleted, pit or missing)");
     }
     const auto coverage = finite(lap.coverage.fraction);
     if (!coverage)
     {
-        warnings << to_qstring(std::format("{} · coverage unavailable", tag));
+        warnings << QStringLiteral("Coverage unavailable");
     }
     else if (*coverage < 1.0)
     {
-        warnings << to_qstring(std::format("{} · coverage {:.1f}%", tag, *coverage * 100.0));
+        warnings << to_qstring(std::format("Coverage {:.1f}%", *coverage * 100.0));
     }
     const auto dropped = [&](const ChartSeries& series, std::string_view channel)
     {
         const auto& own = is_a ? series.a : series.b;
         if (own && own->dropped > 0)
         {
-            warnings << to_qstring(std::format("{} · {} chart: {} samples skipped", tag, channel, own->dropped));
+            warnings << to_qstring(std::format("{} chart: {} samples skipped", channel, own->dropped));
         }
     };
-    dropped(speed, "speed");
-    dropped(throttle, "throttle");
-    dropped(brake, "brake");
+    dropped(speed, "Speed");
+    dropped(throttle, "Throttle");
+    dropped(brake, "Brake");
+    return warnings;
+}
+
+auto warning_group(const QString& driver, const QStringList& items) -> QVariantMap
+{
+    return {{QStringLiteral("driver"), driver}, {QStringLiteral("items"), items}};
 }
 auto event_kind(telemetry::LapEventKind kind) -> QString
 {
@@ -442,9 +501,10 @@ auto table_warnings(const std::optional<telemetry::RecordedTiming>& timing) -> i
     return count + (timing->deleted == telemetry::FlagState::Present ? 1 : 0);
 }
 
+/// Source coordinates to the unit square with y pointing down, as QML draws: the only place y is flipped.
 auto to_unit(const TrackFrame& frame, double x, double y) -> QPointF
 {
-    return {(x - frame.min_x) / frame.scale + frame.offset_x, (y - frame.min_y) / frame.scale + frame.offset_y};
+    return {(x - frame.min_x) / frame.scale + frame.offset_x, (frame.max_y - y) / frame.scale + frame.offset_y};
 }
 
 auto point_map(QPointF point) -> QVariantMap
@@ -494,8 +554,12 @@ auto TelemetryController::errorText() const -> QString
 
 auto TelemetryController::sourceLine() const -> QString
 {
-    const auto revision = std::string_view(telemetry::RaceSource::declared_revision).substr(0, 7);
-    return to_qstring(std::format("{} · {}", race_title, revision));
+    return to_qstring(race_title) + QStringLiteral(" · ") + dataRevision();
+}
+
+auto TelemetryController::dataRevision() const -> QString
+{
+    return to_qstring(std::string_view(telemetry::RaceSource::declared_revision).substr(0, 7));
 }
 
 auto TelemetryController::raceTitle() const -> QString
@@ -543,6 +607,11 @@ auto TelemetryController::warnings() const -> QStringList
     return m_warnings;
 }
 
+auto TelemetryController::warningGroups() const -> QVariantList
+{
+    return m_warning_groups;
+}
+
 auto TelemetryController::speedSeries() const -> QVariant
 {
     return m_view ? QVariant::fromValue(m_view->speed) : QVariant{};
@@ -560,7 +629,7 @@ auto TelemetryController::brakeSeries() const -> QVariant
 
 auto TelemetryController::lapDistance() const -> QVariant
 {
-    return m_view ? QVariant(m_view->lap_distance_m) : QVariant{};
+    return m_view && m_view->lap_distance_m ? QVariant(*m_view->lap_distance_m) : QVariant{};
 }
 
 auto TelemetryController::solo() const -> bool
@@ -571,6 +640,11 @@ auto TelemetryController::solo() const -> bool
 auto TelemetryController::bMissingTelemetry() const -> bool
 {
     return m_view && m_view->b_missing_telemetry;
+}
+
+auto TelemetryController::driverNames() const -> QVariantMap
+{
+    return m_driver_names;
 }
 
 auto TelemetryController::unavailableDrivers() const -> QVariantList
@@ -655,7 +729,8 @@ auto TelemetryController::sectorTicks() const -> QVariantList
         const auto before = telemetry::point_at(positions, distance - step_m).value_or(*at);
         const auto after = telemetry::point_at(positions, distance + step_m).value_or(*at);
         auto tick = point_map(to_unit(*m_view->frame, at->x, at->y));
-        tick.insert(QStringLiteral("angle"), std::atan2(after.y - before.y, after.x - before.x));
+        // Negated dy: the same y flip as to_unit, so the angle is in the unit frame.
+        tick.insert(QStringLiteral("angle"), std::atan2(-(after.y - before.y), after.x - before.x));
         ticks << tick;
     }
     return ticks;
@@ -676,11 +751,28 @@ QVariant TelemetryController::positionAt(const QString& driver, double distance)
     {
         positions = &m_view->positions_b;
     }
-    if (!positions)
+    if (!positions || positions->points.empty())
     {
         return {};
     }
-    const auto at = telemetry::point_at(*positions, distance);
+    // Up to position_hold_m before the driver's first sample or past the last one, the dot stays at that sample: one
+    // trace can start or end a few metres from the other, and the map would otherwise drop that driver's dot there.
+    // Further out the car was not recorded, so there is no position. NaN fails every comparison and stays null.
+    const auto& first = positions->points.front();
+    const auto& last = positions->points.back();
+    std::optional<telemetry::TrackPoint> at;
+    if (distance < first.distance_m)
+    {
+        at = distance >= first.distance_m - position_hold_m ? std::optional{first} : std::nullopt;
+    }
+    else if (distance > last.distance_m)
+    {
+        at = distance <= last.distance_m + position_hold_m ? std::optional{last} : std::nullopt;
+    }
+    else
+    {
+        at = telemetry::point_at(*positions, distance);
+    }
     return at ? QVariant(point_map(to_unit(*m_view->frame, at->x, at->y))) : QVariant();
 }
 
@@ -779,6 +871,10 @@ void TelemetryController::onRaceLoaded(const RaceOutcome& result)
         {
             drivers << to_qstring(code);
         }
+        if (driver.last_name && !driver.last_name->empty())
+        {
+            m_driver_names.insert(to_qstring(code), to_qstring(*driver.last_name));
+        }
     }
     m_drivers = std::move(drivers);
     for (const auto& [code, reason] : result->unavailable)
@@ -851,10 +947,8 @@ void TelemetryController::onLapLoaded(std::uint64_t selection_id, const LapOutco
         summary_row(QStringLiteral("Coverage"), percent(a.coverage.fraction), percent(b.coverage.fraction),
                     QStringLiteral("share of the lap covered by telemetry samples")),
     };
-    QStringList warnings;
-    add_lap_warnings(a, m_view->speed, m_view->throttle, m_view->brake, true, warnings);
-    add_lap_warnings(b, m_view->speed, m_view->throttle, m_view->brake, false, warnings);
-    m_warnings = std::move(warnings);
+    setWarnings({{m_driver_a, lap_warnings(a, m_view->speed, m_view->throttle, m_view->brake, true)},
+                 {m_driver_b, lap_warnings(b, m_view->speed, m_view->throttle, m_view->brake, false)}});
     finishView();
 }
 
@@ -876,18 +970,47 @@ void TelemetryController::showSingle()
         summary_row(QStringLiteral("Coverage"), percent(a.coverage.fraction), {},
                     QStringLiteral("share of the lap covered by telemetry samples")),
     };
-    QStringList warnings;
+    std::vector<std::pair<QString, QStringList>> groups{
+        {m_driver_a, lap_warnings(a, m_view->speed, m_view->throttle, m_view->brake, true)}};
     if (m_view->b_missing_telemetry)
     {
-        // S18B: one warning that names the lap.
-        warnings << QStringLiteral("%1 has no telemetry on lap %2. Showing %3 only. Pick another lap to compare.")
-                        .arg(m_driver_b)
-                        .arg(m_lap)
-                        .arg(m_driver_a);
+        // S18B: one warning that names the lap, in B's group.
+        groups.emplace_back(m_driver_b,
+                            QStringList{QStringLiteral("No telemetry on lap %1. Showing %2 only. Pick another lap to "
+                                                       "compare.")
+                                            .arg(m_lap)
+                                            .arg(m_driver_a)});
     }
-    add_lap_warnings(a, m_view->speed, m_view->throttle, m_view->brake, true, warnings);
-    m_warnings = std::move(warnings);
+    setWarnings(groups);
     finishView();
+}
+
+void TelemetryController::setWarnings(const std::vector<std::pair<QString, QStringList>>& groups)
+{
+    m_warnings.clear();
+    m_warning_groups.clear();
+    for (const auto& [driver, items] : groups)
+    {
+        if (items.isEmpty())
+        {
+            continue;
+        }
+        m_warning_groups << warning_group(driver, items);
+        for (const auto& item : items)
+        {
+            m_warnings << QStringLiteral("%1 L%2 · %3").arg(driver).arg(m_lap).arg(item);
+        }
+    }
+    // S18B: B without a trace leads the flat list, as the sentence the badge's accessible name reads first.
+    if (m_view && m_view->b_missing_telemetry)
+    {
+        m_warnings.move(m_warnings.size() - 1, 0);
+        m_warnings.first() = QStringLiteral("%1 has no telemetry on lap %2. Showing %3 only. Pick another lap to "
+                                            "compare.")
+                                 .arg(m_driver_b)
+                                 .arg(m_lap)
+                                 .arg(m_driver_a);
+    }
 }
 
 void TelemetryController::finishView()
@@ -907,11 +1030,13 @@ void TelemetryController::buildLapRows()
     }
     const auto code_a = m_driver_a.toStdString();
     const auto code_b = m_driver_b.toStdString();
+    const int final_lap = m_session->source().expected_laps.value_or(-1); // no race length: no Finish
     for (const int lap : m_session->lap_numbers(code_a))
     {
         // S18B: B without a trace hides B on the loaded lap's row only; other rows keep B from the timing data.
         const bool single = solo() || (lap == m_lap && m_view && m_view->b_missing_telemetry);
         QVariantList events;
+        bool finish_added = false;
         for (const auto& event : telemetry::lap_events(*m_session, lap))
         {
             // Race-wide events, and pit events of the shown drivers only.
@@ -919,12 +1044,30 @@ void TelemetryController::buildLapRows()
             {
                 continue;
             }
+            // The race's last lap (session_info total_laps) closes the race-wide events, before any pit event.
+            if (event.driver && !finish_added && lap == final_lap)
+            {
+                events << QVariantMap{{QStringLiteral("kind"), QStringLiteral("Finish")},
+                                      {QStringLiteral("driver"), QVariant()}};
+                finish_added = true;
+            }
             events << QVariantMap{
                 {QStringLiteral("kind"), event_kind(event.kind)},
                 {QStringLiteral("driver"), event.driver ? QVariant(to_qstring(*event.driver)) : QVariant()}};
         }
+        if (!finish_added && lap == final_lap)
+        {
+            events << QVariantMap{{QStringLiteral("kind"), QStringLiteral("Finish")},
+                                  {QStringLiteral("driver"), QVariant()}};
+        }
         const auto timing_a = m_session->recorded_timing(code_a, lap);
-        const auto timing_b = single ? std::nullopt : m_session->recorded_timing(code_b, lap);
+        // Assigned in a branch, not through `single ? std::nullopt : ...`: GCC 13 reports the conditional's copy as
+        // maybe-uninitialized where table_warnings() reads it.
+        std::optional<telemetry::RecordedTiming> timing_b;
+        if (!single)
+        {
+            timing_b = m_session->recorded_timing(code_b, lap);
+        }
         // S04: a pit stop on the lap measures the stop, not the driving.
         std::optional<double> delta;
         if (timing_a && timing_b && !pitted(*timing_a) && !pitted(*timing_b) && finite(timing_a->lap_seconds) &&
@@ -967,6 +1110,7 @@ void TelemetryController::clearView()
     m_timing_rows.clear();
     m_summary_rows.clear();
     m_warnings.clear();
+    m_warning_groups.clear();
     buildLapRows(); // the selection's laps, with warning counts from the shared table
     emit viewChanged();
 }

@@ -6,9 +6,11 @@
 #include "doctest.h"
 #include "gui/ModelPreflight.hpp"
 
+#include <filesystem>
 #include <memory>
 #include <sstream>
 #include <string>
+#include <vector>
 
 namespace
 {
@@ -165,14 +167,69 @@ TEST_SUITE("preflight")
         REQUIRE(loaded.error().available.has_value());
         CHECK(*loaded.error().available == 2 * GiB + GiB / 2);
         REQUIRE(loaded.error().required.has_value());
-        // The estimate covers this file (1.2 x its size plus 1 GiB), not just a one-byte minimum.
+        // The figure the check compares with the free RAM: the estimate for this file (1.2 x its size plus 1 GiB, not
+        // a one-byte minimum) plus the reserve, which is its 2 GiB floor at 2.5 GiB free.
         const auto file_bytes = std::filesystem::file_size(model);
-        CHECK(*loaded.error().required == file_bytes / 5 * 6 + ((file_bytes % 5) * 6 + 4) / 5 + GiB);
+        const auto estimate = file_bytes / 5 * 6 + ((file_bytes % 5) * 6 + 4) / 5 + GiB;
+        CHECK(*loaded.error().required == estimate + 2 * GiB);
+        CHECK(*loaded.error().required > *loaded.error().available);
         CHECK_FALSE(loaded.error().detail.empty());
         CHECK(engine.calls == 0);
     }
 
-    TEST_CASE("unknown RAM, a missing file and an engine failure are LoadFailed with the reason")
+    // Item 11: a missing file says so and names the full path the app looked at.
+    TEST_CASE("a missing file is ModelNotFound and its detail is the full path")
+    {
+        const fixture::TempDirectory temp;
+        fixture::ConfigFixture f;
+        f.backend.devices.clear();
+
+        FakeEngine engine;
+        const auto path = temp.dir / "missing.gguf";
+        const auto missing = gui::load_model(engine, gui::ModelRequest{path, 0, 0}, probe_for(f));
+        REQUIRE_FALSE(missing.has_value());
+        CHECK(missing.error().kind == gui::LoadErrorKind::ModelNotFound);
+        const auto utf8 = path.u8string();
+        CHECK(missing.error().detail == std::string(utf8.begin(), utf8.end()));
+        CHECK(engine.calls == 0);
+    }
+
+    TEST_CASE("a relative model path resolves from the executable folder, then the repository root")
+    {
+        const fixture::TempDirectory temp;
+        const auto exe_dir = temp.dir / "bin";
+        const auto repo_root = temp.dir / "repo";
+        std::filesystem::create_directories(exe_dir / "model");
+        std::filesystem::create_directories(repo_root / "model");
+        const std::vector<std::filesystem::path> dirs{exe_dir, repo_root};
+        const auto relative = std::filesystem::path("model") / "a.gguf";
+
+        SUBCASE("absolute paths stay as they are")
+        {
+            CHECK(gui::resolve_model_path(temp.dir / "x.gguf", dirs) == temp.dir / "x.gguf");
+        }
+        SUBCASE("found next to the executable")
+        {
+            fixture::write_gguf(exe_dir / relative, fixture::MetadataFixture::Valid);
+            fixture::write_gguf(repo_root / relative, fixture::MetadataFixture::Valid);
+            CHECK(gui::resolve_model_path(relative, dirs) == exe_dir / relative);
+        }
+        SUBCASE("found under the repository root only")
+        {
+            fixture::write_gguf(repo_root / relative, fixture::MetadataFixture::Valid);
+            CHECK(gui::resolve_model_path(relative, dirs) == repo_root / relative);
+        }
+        SUBCASE("found nowhere: the executable folder's path, so the error names a full path")
+        {
+            CHECK(gui::resolve_model_path(relative, dirs) == exe_dir / relative);
+        }
+        SUBCASE("no folders to search: unchanged")
+        {
+            CHECK(gui::resolve_model_path(relative, {}) == relative);
+        }
+    }
+
+    TEST_CASE("unknown RAM and an engine failure are LoadFailed with the reason")
     {
         const fixture::TempDirectory temp;
         const auto model = temp.dir / "valid.gguf";
@@ -181,12 +238,6 @@ TEST_SUITE("preflight")
         f.backend.devices.clear();
 
         FakeEngine engine;
-        const auto missing = gui::load_model(engine, gui::ModelRequest{temp.dir / "missing.gguf", 0, 0}, probe_for(f));
-        REQUIRE_FALSE(missing.has_value());
-        CHECK(missing.error().kind == gui::LoadErrorKind::LoadFailed);
-        CHECK_FALSE(missing.error().detail.empty());
-        CHECK(engine.calls == 0);
-
         const auto failed = gui::load_model(engine, gui::ModelRequest{model, 0, 0}, probe_for(f));
         REQUIRE_FALSE(failed.has_value());
         CHECK(failed.error().kind == gui::LoadErrorKind::LoadFailed);

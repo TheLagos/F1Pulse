@@ -8,6 +8,7 @@
 #include <QSettings>
 #include <QSignalSpy>
 #include <QTemporaryDir>
+#include <QUrl>
 #include <QtTest>
 
 #include <memory>
@@ -60,6 +61,60 @@ class AppSettingsTests final : public QObject
     {
         QVERIFY(m_dir.isValid());
         QFile::remove(settings_file());
+    }
+
+    // S14 footer: the build's version and backend, as main.cpp passes them.
+    void the_footer_values_come_from_the_environment()
+    {
+        const auto backing = store();
+        AppSettings::Environment environment{detected_cores, default_model()};
+        environment.app_version = QStringLiteral("v0.2");
+        environment.backend = QStringLiteral("CPU");
+        AppSettings settings(*backing, environment);
+        QCOMPARE(settings.appVersion(), QStringLiteral("v0.2"));
+        QCOMPARE(settings.backend(), QStringLiteral("CPU"));
+    }
+
+    // Review #8: the file dialog's URL becomes a local path through QUrl, so a network share keeps its host.
+    void a_picked_file_url_becomes_a_local_path()
+    {
+        const auto backing = store();
+        AppSettings settings(*backing, {detected_cores, default_model()});
+#ifdef Q_OS_WIN
+        QCOMPARE(settings.localPath(QUrl(QStringLiteral("file:///D:/models/m.gguf"))),
+                 QStringLiteral("D:/models/m.gguf"));
+        QCOMPARE(settings.localPath(QUrl(QStringLiteral("file:///D:/My%20Models/m.gguf"))),
+                 QStringLiteral("D:/My Models/m.gguf"));
+#else
+        QCOMPARE(settings.localPath(QUrl(QStringLiteral("file:///home/u/m.gguf"))), QStringLiteral("/home/u/m.gguf"));
+        QCOMPARE(settings.localPath(QUrl(QStringLiteral("file:///home/u/My%20Models/m.gguf"))),
+                 QStringLiteral("/home/u/My Models/m.gguf"));
+#endif
+        // A UNC path: the regex the view used turned this into file://server/... and the check said not found.
+        QCOMPARE(settings.localPath(QUrl(QStringLiteral("file://server/share/m.gguf"))),
+                 QStringLiteral("//server/share/m.gguf"));
+        QVERIFY(settings.localPath(QUrl(QStringLiteral("https://example.com/m.gguf"))).isEmpty());
+    }
+
+    // Item 11: a stored relative path never depends on the working directory.
+    void a_relative_model_path_resolves_from_the_search_folders()
+    {
+        QVERIFY(QDir(m_dir.path()).mkpath(QStringLiteral("exe/model")));
+        QVERIFY(QDir(m_dir.path()).mkpath(QStringLiteral("repo/model")));
+        const auto exe_dir = m_dir.filePath(QStringLiteral("exe"));
+        const auto repo_root = m_dir.filePath(QStringLiteral("repo"));
+        write_file(repo_root + QStringLiteral("/model/b.gguf"), QByteArrayLiteral("GGUF"));
+        const auto backing = store();
+        backing->setValue(QStringLiteral("model/path"), QStringLiteral("model/b.gguf"));
+        AppSettings settings(*backing, {detected_cores, default_model(), {exe_dir, repo_root}});
+        QCOMPARE(settings.modelPath(), QStringLiteral("model/b.gguf")); // shown as stored
+        QCOMPARE(QDir::cleanPath(settings.modelSettings().path), QDir::cleanPath(repo_root + "/model/b.gguf"));
+
+        settings.setModelPath(QStringLiteral("model/none.gguf")); // found nowhere: the executable folder's path
+        QCOMPARE(QDir::cleanPath(settings.modelSettings().path), QDir::cleanPath(exe_dir + "/model/none.gguf"));
+
+        settings.setModelPath(default_model()); // absolute: unchanged
+        QCOMPARE(settings.modelSettings().path, default_model());
     }
 
     void an_empty_store_gives_the_defaults_without_a_reset()
@@ -361,6 +416,12 @@ class AppSettingsTests final : public QObject
         QCOMPARE(check(m_dir.filePath(QStringLiteral("missing.gguf"))),
                  (std::pair{false, QStringLiteral("File not found")}));
         QCOMPARE(check(m_dir.path()), (std::pair{false, QStringLiteral("Not a file")}));
+        // A network share, as the picker's URL becomes a path: the model loader refuses UNC paths, so the check does
+        // too, before it touches the share.
+        const auto network = std::pair{false, QStringLiteral("Network paths are not supported. Copy the model to a "
+                                                             "local drive.")};
+        QCOMPARE(check(settings.localPath(QUrl(QStringLiteral("file://server/share/m.gguf")))), network);
+        QCOMPARE(check(QStringLiteral("\\\\server\\share\\m.gguf")), network);
 
         const auto text = m_dir.filePath(QStringLiteral("notes.gguf"));
         write_file(text, "not a model");

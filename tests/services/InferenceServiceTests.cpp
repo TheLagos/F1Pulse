@@ -737,4 +737,84 @@ TEST_CASE("F02 backend exceptions preserve terminal events and leave later work 
     CHECK(events.back().request == "next");
     CHECK(std::holds_alternative<ai::Done>(events.back().event));
 }
+
+TEST_CASE("T09 a caller's stop source cancels exactly its own request, queued or active")
+{
+    Gate hold_a;
+    Gate hold_c;
+    std::vector<Call> calls;
+    EventLog log;
+    InferenceService service(std::make_unique<FakeEngine>(
+        calls,
+        [&](std::string_view prompt, const ai::CallbackFunction& callback, std::stop_token stop)
+        {
+            if (prompt == "A")
+            {
+                hold_a.block(stop);
+            }
+            if (prompt == "C")
+            {
+                hold_c.block(stop);
+            }
+            complete(callback, stop);
+        }));
+
+    // B is stopped while still queued behind A: it is cancelled without reaching the engine, and A is untouched.
+    std::stop_source stop_a;
+    std::stop_source stop_b;
+    REQUIRE(service.submit("A", {}, log.callback("A"), stop_a) == SubmitStatus::Accepted);
+    hold_a.wait_until_entered();
+    REQUIRE(service.submit("B", {}, log.callback("B"), stop_b) == SubmitStatus::Accepted);
+    stop_b.request_stop();
+    hold_a.open();
+    log.wait_for_terminal("B");
+
+    // C is stopped while active: the engine sees its token. D, queued behind it with its own source, still runs.
+    std::stop_source stop_c;
+    REQUIRE(service.submit("C", {}, log.callback("C"), stop_c) == SubmitStatus::Accepted);
+    hold_c.wait_until_entered();
+    REQUIRE(service.submit("D", {}, log.callback("D"), std::stop_source{}) == SubmitStatus::Accepted);
+    stop_c.request_stop();
+    log.wait_for_terminal("D");
+    service.shutdown();
+
+    REQUIRE(calls.size() == 3); // A, C and D; B never reached the engine
+    CHECK(calls[0].prompt == "A");
+    CHECK(calls[1].prompt == "C");
+    CHECK(calls[2].prompt == "D");
+    CHECK_FALSE(calls[2].initially_stopped);
+    const auto& events = log.events();
+    REQUIRE(events.size() == 4);
+    CHECK(events[0].request == "A");
+    CHECK(std::holds_alternative<ai::Done>(events[0].event));
+    CHECK(events[1].request == "B");
+    CHECK(std::holds_alternative<ai::Cancelled>(events[1].event));
+    CHECK(events[2].request == "C");
+    CHECK(std::holds_alternative<ai::Cancelled>(events[2].event));
+    CHECK(events[3].request == "D");
+    CHECK(std::holds_alternative<ai::Done>(events[3].event));
+}
+
+TEST_CASE("T10 a stop source without stop state is replaced, so the request can still be cancelled")
+{
+    std::vector<Call> calls;
+    EventLog log;
+    bool stoppable = false;
+    InferenceService service(
+        std::make_unique<FakeEngine>(calls,
+                                     [&](std::string_view, const ai::CallbackFunction& callback, std::stop_token stop)
+                                     {
+                                         stoppable = stop.stop_possible();
+                                         complete(callback, stop);
+                                     }));
+
+    REQUIRE(service.submit("A", {}, log.callback("A"), std::stop_source{std::nostopstate}) == SubmitStatus::Accepted);
+    log.wait_for_terminal("A");
+    service.shutdown();
+
+    REQUIRE(calls.size() == 1);
+    CHECK(stoppable); // the engine got a token that a stop request can reach
+    REQUIRE(log.events().size() == 1);
+    CHECK(std::holds_alternative<ai::Done>(log.events()[0].event));
+}
 } // namespace

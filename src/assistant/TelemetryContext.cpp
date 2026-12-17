@@ -35,8 +35,10 @@ constexpr std::string_view auto_language = "Answer in the language of the user's
 constexpr std::string_view wet_track_rule =
     "If the track is wet, take conditions into account before attributing a time difference to driving.";
 constexpr std::string_view not_in_data = "tyres, fuel, weather, setup, team radio, track position, gaps to other cars";
+// With rainfall known, the weather fields the loader does not read are named, so "weather" never reads as absent.
 constexpr std::string_view not_in_data_with_rainfall =
-    "tyres, fuel, weather other than rainfall, setup, team radio, track position, gaps to other cars";
+    "tyres, fuel, air temperature, track temperature, wind, humidity, setup, team radio, track position, gaps to "
+    "other cars";
 // Keeps every rendered number to a fixed width, so a finite but absurd input cannot break the byte budget.
 constexpr double max_magnitude = 1e6;
 
@@ -224,7 +226,8 @@ auto source_section(const ContextLimits& limits) -> ContextSection
 auto conditions_section(bool wet, int lap_number) -> ContextSection
 {
     return {"Conditions",
-            {"CONDITIONS", wet ? std::format("Track: wet (rainfall reported on lap {})", lap_number) : "Track: dry"}};
+            {"CONDITIONS", wet ? std::format("Track: wet (rainfall reported on lap {})", lap_number)
+                               : std::format("Track: dry (no rainfall reported on lap {})", lap_number)}};
 }
 
 auto not_in_data_section(bool rainfall_known) -> ContextSection

@@ -246,7 +246,7 @@ TEST_SUITE("context")
             return std::nullopt;
         };
         const std::vector<std::string> wet{"CONDITIONS", "Track: wet (rainfall reported on lap 3)"};
-        const std::vector<std::string> dry{"CONDITIONS", "Track: dry"};
+        const std::vector<std::string> dry{"CONDITIONS", "Track: dry (no rainfall reported on lap 3)"};
 
         SUBCASE("rain lap")
         {
@@ -277,7 +277,7 @@ TEST_SUITE("context")
         }
     }
 
-    TEST_CASE("Conditions follows Source and the weather line no longer claims rainfall is missing")
+    TEST_CASE("Conditions follows Source and NOT IN DATA lists the unread weather fields by name")
     {
         auto compared = golden_comparison();
         compared.a.timing.rainfall = true;
@@ -286,9 +286,16 @@ TEST_SUITE("context")
         CHECK(doc.sections[1].title == "Conditions");
         CHECK(doc.sections[2].title == "Lap A");
         CHECK(doc.text.find("CONDITIONS\nTrack: wet (rainfall reported on lap 3)\n\nLAP A\n") != std::string::npos);
-        CHECK(doc.text.ends_with(
-            "NOT IN DATA\ntyres, fuel, weather other than rainfall, setup, team radio, track position, gaps to other "
-            "cars\n"));
+        const std::string concrete =
+            "NOT IN DATA\ntyres, fuel, air temperature, track temperature, wind, humidity, setup, team radio, track "
+            "position, gaps to other cars\n";
+        CHECK(doc.text.ends_with(concrete));
+        CHECK(doc.text.find("weather") == std::string::npos);
+
+        compared.a.timing.rainfall = false; // a dry lap lists the same fields
+        const auto dry = build_context_doc(compared, ham, ver);
+        CHECK(dry.text.ends_with(concrete));
+        CHECK(dry.text.find("weather") == std::string::npos);
 
         compared.a.timing.rainfall.reset();
         CHECK(build_context_doc(compared, ham, ver).text.ends_with(not_in_data_block));
@@ -316,7 +323,8 @@ TEST_SUITE("context")
         CHECK(doc.text.find("DIAGNOSTICS A\n- SamplingGap time\n") != std::string::npos);
 
         lap.timing.rainfall = false;
-        CHECK(build_context_doc(lap, ham).text.find("CONDITIONS\nTrack: dry\n") != std::string::npos);
+        CHECK(build_context_doc(lap, ham).text.find("CONDITIONS\nTrack: dry (no rainfall reported on lap 3)\n") !=
+              std::string::npos);
         lap.timing.rainfall.reset();
         const auto unknown = build_context_doc(lap, std::nullopt);
         CHECK(unknown.text.find("CONDITIONS") == std::string::npos);

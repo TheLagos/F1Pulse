@@ -2,6 +2,7 @@
 
 #include "assistant/PromptFormat.hpp"
 #include "configurator/ConfigTypes.hpp"
+#include "gui/ModelPreflight.hpp"
 
 #include <QFile>
 #include <QFileInfo>
@@ -12,8 +13,10 @@
 #include <array>
 #include <cmath>
 #include <cstdint>
+#include <filesystem>
 #include <optional>
 #include <utility>
+#include <vector>
 
 namespace f1_pulse::gui
 {
@@ -417,11 +420,23 @@ void AppSettings::resetToDefaults()
     setCpuThreads(automatic);
 }
 
+QString AppSettings::localPath(const QUrl& url) const
+{
+    return url.isLocalFile() ? url.toLocalFile() : QString();
+}
+
 QVariantMap AppSettings::validateModelFile(const QString& path) const
 {
     if (path.isEmpty())
     {
         return file_check(false, QStringLiteral("Choose a model file"));
+    }
+    // A UNC path (//server/share/m.gguf or \\server\share\m.gguf). The model loader refuses it, so it is refused
+    // here, before the share is touched.
+    const auto is_separator = [](QChar c) { return c == u'/' || c == u'\\'; };
+    if (path.size() >= 2 && is_separator(path[0]) && is_separator(path[1]))
+    {
+        return file_check(false, QStringLiteral("Network paths are not supported. Copy the model to a local drive."));
     }
     const QFileInfo info(path);
     if (!info.exists())
@@ -457,9 +472,32 @@ auto AppSettings::answerSettings() const -> AnswerSettings
     return settings;
 }
 
+auto AppSettings::appVersion() const -> QString
+{
+    return m_environment.app_version;
+}
+
+auto AppSettings::backend() const -> QString
+{
+    return m_environment.backend;
+}
+
 auto AppSettings::modelSettings() const -> ModelSettings
 {
-    return {m_model_path, m_context_tokens, m_cpu_threads};
+    const auto to_path = [](const QString& text) { return std::filesystem::path(text.toStdU16String()); };
+    std::vector<std::filesystem::path> dirs;
+    for (const auto& dir : m_environment.model_search_dirs)
+    {
+        dirs.push_back(to_path(dir));
+    }
+    const auto stored = to_path(m_model_path);
+    if (stored.empty() || stored.is_absolute())
+    {
+        return {m_model_path, m_context_tokens, m_cpu_threads};
+    }
+    // One separator style in the resolved path: it is shown in full when the file is missing.
+    const auto resolved = resolve_model_path(stored, dirs).make_preferred().u16string();
+    return {QString::fromStdU16String(resolved), m_context_tokens, m_cpu_threads};
 }
 
 auto AppSettings::markModelApplied() -> ModelSettings

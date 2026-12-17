@@ -19,6 +19,7 @@
 #include <functional>
 #include <memory>
 #include <string>
+#include <stop_token>
 #include <thread>
 
 namespace f1_pulse::gui
@@ -57,10 +58,16 @@ class ChatBridge final : public QObject
     /// For NotEnoughMemory: formatted sizes such as "4.25 GiB"; otherwise null.
     Q_PROPERTY(QVariant requiredRam READ requiredRam NOTIFY errorChanged)
     Q_PROPERTY(QVariant availableRam READ availableRam NOTIFY errorChanged)
-    /// Closing in progress: set by requestClose() during a load, while the window waits for llama.cpp to finish
-    /// loading (E16), and never cleared, so it stays true after the close. (Rename planned for branch 2.)
+    /// True once requestClose() was called while the model was loading. llama.cpp cannot interrupt a load, so that
+    /// close waits for the load's result and completes in onLoaded() (E16); the window shows the S20B load-wait
+    /// scrim meanwhile. A close in any other state never sets it. It is set at most once and never cleared, so it
+    /// stays true after closeReady(): it records how the close began, not that a wait is still running.
     Q_PROPERTY(bool closingWaitsForLoad READ closingWaitsForLoad NOTIFY closingWaitsForLoadChanged)
     Q_PROPERTY(QString liveAnswer READ liveAnswer NOTIFY liveAnswerChanged)
+    /// True while a submitted request has not sent its terminal event, including one that Stop, New chat or a
+    /// comparison change abandoned and that is still returning from the engine (up to about 10 s on CPU). A reload
+    /// is refused meanwhile, so "Apply and reload model" is disabled: it would wait for that request on the GUI thread.
+    Q_PROPERTY(bool answerFinishing READ answerFinishing NOTIFY answerFinishingChanged)
     /// False while no comparison is selected (e.g. a lap is loading): the chat input stays disabled.
     Q_PROPERTY(bool hasContext READ hasContext NOTIFY contextChanged)
     Q_PROPERTY(QString contextLabel READ contextLabel NOTIFY contextChanged)
@@ -88,7 +95,7 @@ class ChatBridge final : public QObject
     {
         Done,
         Cancelled,
-        Failed,
+        Error, // the model failed or returned an empty answer; not "Failed", a State key (QML shares the scope)
         ContextOverflow,
     };
     Q_ENUM(Outcome)
@@ -98,9 +105,21 @@ class ChatBridge final : public QObject
         None,
         UnsupportedModel,
         NotEnoughMemory,
+        ModelNotFound, // errorDetail is the full path that was looked at
         LoadFailed,
     };
     Q_ENUM(ErrorKind)
+
+    /// Why ask() did or did not take a question; the composer names the reason.
+    enum class AskResult
+    {
+        Sent,          // accepted; an answer, or an inline Overflow, follows
+        TooLong,       // over max_question_bytes in UTF-8
+        QueueFull,     // too many stopped answers are still waiting to end
+        ServiceClosed, // the inference service no longer takes requests
+        Unavailable,   // not Ready, no context, or an empty question
+    };
+    Q_ENUM(AskResult)
 
     /// The assistant.context fit test assumes this limit.
     static constexpr std::size_t max_question_bytes = 1024;
@@ -136,6 +155,7 @@ class ChatBridge final : public QObject
     auto requiredRam() const -> QVariant;
     auto availableRam() const -> QVariant;
     auto closingWaitsForLoad() const -> bool;
+    auto answerFinishing() const -> bool;
     /// The loaded engine's context size in tokens; 0 while none is loaded.
     auto contextTokens() const -> std::uint32_t;
 
@@ -143,11 +163,12 @@ class ChatBridge final : public QObject
     /// only replaces the document, so a selection's lap loading again keeps its chat.
     void setComparison(const f1_pulse::gui::ComparisonContext& comparison);
 
-    /// Submits `question` with the chat's earlier turns, grounded in the current context. Returns false, without
-    /// any event or message, when the bridge is not Ready, there is no context, the question is empty or longer
-    /// than max_question_bytes in UTF-8, or the service rejects the request. A prompt that does not fit the
-    /// context even without history is accepted as an inline Overflow answer (answerFinished follows, queued).
-    Q_INVOKABLE bool ask(const QString& question);
+    /// Submits `question` with the chat's earlier turns, grounded in the current context. Anything but Sent comes
+    /// without any event or message: Unavailable when the bridge is not Ready, there is no context or the question
+    /// is empty; TooLong over max_question_bytes in UTF-8; QueueFull or ServiceClosed when the service rejects the
+    /// request. A prompt that does not fit the context even without history is Sent as an inline Overflow answer
+    /// (answerFinished follows, queued).
+    Q_INVOKABLE f1_pulse::gui::ChatBridge::AskResult ask(const QString& question);
 
     /// Requests cancellation of the active request; its terminal event still arrives and marks the answer
     /// stopped. A stopped answer is not part of the chat's history.
@@ -180,6 +201,7 @@ class ChatBridge final : public QObject
     void modelNameChanged();
     void errorChanged();
     void closingWaitsForLoadChanged();
+    void answerFinishingChanged();
     void closeReady();
     void contextChanged();
     void contextBudgetChanged();
@@ -201,7 +223,7 @@ class ChatBridge final : public QObject
     auto answerSettings() const -> AnswerSettings;
     auto systemText() const -> std::string;
     /// Submits `prompt` for the answer in `m_answer_row`. False when the service refuses it.
-    auto submit(const assistant::BuiltPrompt& prompt, const ai::SamplingParams& sampling) -> bool;
+    auto submit(const assistant::BuiltPrompt& prompt, const ai::SamplingParams& sampling) -> services::SubmitStatus;
     /// Turns the answer row into an Overflow card and reports it after the caller returns.
     void overflow(const QString& detail);
     void cancelActive();
@@ -227,6 +249,8 @@ class ChatBridge final : public QObject
     std::uint32_t m_context_tokens{0};
     std::uint64_t m_next_request_id{1};
     std::uint64_t m_current_request_id{0};
+    std::stop_source m_request_stop{std::nostopstate}; // stops the submitted request only, queued or running
+    std::size_t m_unfinished_requests{0};              // accepted requests whose terminal event has not arrived yet
     bool m_shut_down{false};
     bool m_closing_waits_for_load{false};
     bool m_close_reported{false};

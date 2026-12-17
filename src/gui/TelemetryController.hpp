@@ -10,6 +10,7 @@
 #include <QThreadPool>
 #include <QVariant>
 #include <QVariantList>
+#include <QVariantMap>
 
 #include <array>
 #include <cstdint>
@@ -31,11 +32,11 @@ struct ChartSeries
 };
 
 /// Maps the source's planar coordinates into the unit square: scaled by the longer side of A's bounds, the shorter
-/// axis centred. y keeps the source's direction.
+/// axis centred. y is flipped to point down (screen frame) for the outline, the sector ticks and positionAt alike.
 struct TrackFrame
 {
     double min_x{};
-    double min_y{};
+    double max_y{}; // source y grows up; the unit frame's y grows down, so y is measured from the top
     double scale{1.0};
     double offset_x{};
     double offset_y{};
@@ -53,7 +54,7 @@ struct LapView
     ChartSeries speed;
     ChartSeries throttle;
     ChartSeries brake;
-    double lap_distance_m{0.0};
+    std::optional<double> lap_distance_m; // none when no charted series has a sample
     std::optional<std::array<double, 2>> sector_boundaries; // from A's trace and A's recorded S1, S2
     std::vector<telemetry::Span> gaps_a;
     std::vector<telemetry::Span> gaps_b;
@@ -79,6 +80,8 @@ class TelemetryController final : public QObject
     Q_PROPERTY(QString errorText READ errorText NOTIFY stateChanged)
     Q_PROPERTY(QString sourceLine READ sourceLine NOTIFY raceChanged)
     Q_PROPERTY(QString raceTitle READ raceTitle NOTIFY raceChanged)
+    /// The data revision the loader declares, as a 7-character SHA, for the settings footer (S14).
+    Q_PROPERTY(QString dataRevision READ dataRevision CONSTANT)
     Q_PROPERTY(QStringList drivers READ drivers NOTIFY raceChanged)
     Q_PROPERTY(QVariantList laps READ laps NOTIFY selectionChanged)
     Q_PROPERTY(QString driverA READ driverA NOTIFY selectionChanged)
@@ -86,11 +89,16 @@ class TelemetryController final : public QObject
     Q_PROPERTY(int lap READ lap NOTIFY selectionChanged)
     Q_PROPERTY(QVariantList timingRows READ timingRows NOTIFY viewChanged)
     Q_PROPERTY(QVariantList summaryRows READ summaryRows NOTIFY viewChanged)
+    /// Every data warning of the view as "HAM L3 · text", B without a trace first (S18B); the badge counts them.
     Q_PROPERTY(QStringList warnings READ warnings NOTIFY viewChanged)
+    /// The same warnings for the tooltip: [{driver, items: [text]}], driver A first, a driver without warnings left
+    /// out. Texts are in words (no code names) and do not repeat the driver.
+    Q_PROPERTY(QVariantList warningGroups READ warningGroups NOTIFY viewChanged)
     Q_PROPERTY(QVariant speedSeries READ speedSeries NOTIFY viewChanged)
     Q_PROPERTY(QVariant throttleSeries READ throttleSeries NOTIFY viewChanged)
     Q_PROPERTY(QVariant brakeSeries READ brakeSeries NOTIFY viewChanged)
-    /// The longest charted distance in metres; null without a loaded view.
+    /// The longest charted distance in metres; null without a loaded view or without any
+    /// charted sample, so QML never takes 0 as an axis range.
     Q_PROPERTY(QVariant lapDistance READ lapDistance NOTIFY viewChanged)
     /// Driver B is None: a single-driver view.
     Q_PROPERTY(bool solo READ solo NOTIFY selectionChanged)
@@ -98,7 +106,11 @@ class TelemetryController final : public QObject
     Q_PROPERTY(bool bMissingTelemetry READ bMissingTelemetry NOTIFY viewChanged)
     /// [{code, reason}] for drivers whose files cannot be read (S03); they stay in `drivers` but cannot be selected.
     Q_PROPERTY(QVariantList unavailableDrivers READ unavailableDrivers NOTIFY raceChanged)
+    /// {code: surname} from the race's driver list; a driver without a surname has no entry (S03).
+    Q_PROPERTY(QVariantMap driverNames READ driverNames NOTIFY raceChanged)
     /// One row per lap of driver A: {lap, events: [{kind, driver|null}], delta|null, sign, warnings|null} (S04).
+    /// kind is Start, Rain, Finish (the race's last lap, from session_info total_laps), PitIn or PitOut; race-wide
+    /// events (driver null) come first.
     /// warnings is a count (0 included), null only for a lap with no loaded view and no shared-table row for A.
     /// Every row has the same keys. Solo: no B delta, events or warnings on any row. B without a trace
     /// (bMissingTelemetry): only the loaded lap's row hides B; the other rows keep B from the timing data, and are
@@ -108,7 +120,7 @@ class TelemetryController final : public QObject
     Q_PROPERTY(QVariant sectorBar READ sectorBar NOTIFY viewChanged)
     /// {a: [{start, end}], b: [...]}: stretches in metres with no sample for at least 50 m (S05).
     Q_PROPERTY(QVariant gapSpans READ gapSpans NOTIFY viewChanged)
-    /// [{x, y}] of driver A's lap in the unit square; empty without positions.
+    /// [{x, y}] of driver A's lap in the unit square, y down; empty without positions.
     Q_PROPERTY(QVariantList trackOutline READ trackOutline NOTIFY viewChanged)
     /// [{x, y, angle}] at each sector boundary; angle is the track direction in radians in the same frame.
     Q_PROPERTY(QVariantList sectorTicks READ sectorTicks NOTIFY viewChanged)
@@ -140,6 +152,7 @@ class TelemetryController final : public QObject
     auto sourceLine() const -> QString;
     /// The race name shown in the panel; sourceLine() adds the data revision.
     auto raceTitle() const -> QString;
+    auto dataRevision() const -> QString;
     auto drivers() const -> QStringList;
     auto laps() const -> QVariantList;
     auto driverA() const -> QString;
@@ -148,14 +161,17 @@ class TelemetryController final : public QObject
     auto timingRows() const -> QVariantList;
     auto summaryRows() const -> QVariantList;
     auto warnings() const -> QStringList;
+    auto warningGroups() const -> QVariantList;
     auto speedSeries() const -> QVariant;
     auto throttleSeries() const -> QVariant;
     auto brakeSeries() const -> QVariant;
-    /// Shared chart X extent in metres: the furthest kept sample of any shown series; null without a view.
+    /// Shared chart X extent in metres: the furthest kept sample of any shown series; null without a view, or
+    /// when no shown series has a sample (never 0).
     auto lapDistance() const -> QVariant;
     auto solo() const -> bool;
     auto bMissingTelemetry() const -> bool;
     auto unavailableDrivers() const -> QVariantList;
+    auto driverNames() const -> QVariantMap;
     auto lapRows() const -> QVariantList;
     auto sectorBar() const -> QVariant;
     auto gapSpans() const -> QVariant;
@@ -167,8 +183,9 @@ class TelemetryController final : public QObject
     /// Supersedes any comparison still loading.
     Q_INVOKABLE void select(const QString& driver_a, const QString& driver_b, int lap);
 
-    /// Where `driver` (A or B) was at `distance` metres, as {x, y} in trackOutline's frame; null for another
-    /// driver, without positions, or outside the driver's sampled distance.
+    /// Where `driver` (A or B) was at `distance` metres, as {x, y} in trackOutline's frame. Up to 50 m before the
+    /// driver's first sample or past the last one it is that sample. Null further out, for NaN, for another driver,
+    /// or without positions.
     Q_INVOKABLE QVariant positionAt(const QString& driver, double distance) const;
 
     /// Idempotent: drops every later result and waits for running pool tasks.
@@ -193,6 +210,8 @@ class TelemetryController final : public QObject
     /// Publishes the loaded view: lap rows, Ready, viewChanged and the chat's comparison.
     void finishView();
     void buildLapRows();
+    /// Fills warnings() and warningGroups() from {driver, texts} in display order.
+    void setWarnings(const std::vector<std::pair<QString, QStringList>>& groups);
     /// Names the current selection {A, B, lap}: a different key starts a new chat. B is empty in solo mode.
     auto comparisonKey() const -> QString;
     /// "HAM vs VER · Lap 3", or "HAM · Lap 3" when only driver A is shown.
@@ -205,6 +224,7 @@ class TelemetryController final : public QObject
     QStringList m_drivers;
     QVariantList m_unavailable_drivers;
     QStringList m_unavailable_codes;
+    QVariantMap m_driver_names;
     QVariantList m_laps;
     QString m_driver_a;
     QString m_driver_b;
@@ -215,6 +235,7 @@ class TelemetryController final : public QObject
     QVariantList m_summary_rows;
     QVariantList m_lap_rows;
     QStringList m_warnings;
+    QVariantList m_warning_groups;
     bool m_closed{false};
     QThreadPool m_pool; // declared last: destroyed (and waited for) first
 };

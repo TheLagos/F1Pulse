@@ -47,7 +47,10 @@ class InferenceService
     /// They may call submit() and cancel_current(), must not throw or block indefinitely, and must not call engine
     /// methods, call shutdown(), or destroy the service. submit() may be called concurrently with other submissions,
     /// cancellation, and shutdown.
-    auto submit(std::string prompt, ai::SamplingParams params, ai::CallbackFunction callback) -> SubmitStatus;
+    /// `stop_source` lets the caller cancel this request alone: stopping it before the request runs yields a single
+    /// Cancelled without calling the engine; stopping it while the request runs reaches the engine's stop token.
+    auto submit(std::string prompt, ai::SamplingParams params, ai::CallbackFunction callback,
+                std::stop_source stop_source = std::stop_source{}) -> SubmitStatus;
 
     /// @brief Requests cooperative cancellation of the request active at the time of observation.
     /// Returns true if an active request was observed, even if it completes normally. Safe to call concurrently.

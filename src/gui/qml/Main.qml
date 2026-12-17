@@ -1,6 +1,5 @@
 import QtQuick
 import QtQuick.Controls
-import QtQuick.Controls.Material
 import QtQuick.Layouts
 
 ApplicationWindow {
@@ -8,74 +7,133 @@ ApplicationWindow {
 
     required property ChatBridge chat // set by main.cpp
     required property TelemetryController telemetry // set by main.cpp
+    required property AppSettings settings // set by main.cpp
 
-    width: 1280
-    height: 800
-    minimumWidth: 1024
-    minimumHeight: 640
-    visible: true
-    title: qsTr("F1Pulse")
+    width: Theme.windowWidth
+    height: Theme.windowHeight
+    minimumWidth: Theme.windowMinWidth
+    minimumHeight: Theme.windowMinHeight
+    visibility: Window.Maximized // width and height are the restored size
+    title: "F1Pulse"
     color: Theme.window
 
-    Material.theme: Material.Dark
-    Material.accent: Theme.driverA
+    // Basic style: controls take their colours from this palette, popups and tooltips included.
+    palette.window: Theme.panel
+    palette.windowText: Theme.textPrimary
+    palette.base: Theme.raised
+    palette.alternateBase: Theme.hover
+    palette.text: Theme.textPrimary
+    palette.button: Theme.raised
+    palette.buttonText: Theme.textPrimary
+    palette.brightText: Theme.textPrimary
+    palette.highlight: Theme.hover
+    palette.highlightedText: Theme.textPrimary
+    palette.light: Theme.hover
+    palette.midlight: Theme.hover
+    palette.mid: Theme.divider
+    palette.dark: Theme.divider
+    palette.shadow: Theme.window
+    palette.toolTipBase: Theme.hover
+    palette.toolTipText: Theme.textPrimary
+    palette.placeholderText: Theme.textSecondary
+    font.pixelSize: Theme.fontBody
 
     RowLayout {
         anchors.fill: parent
         spacing: 0
 
         LeftPanel {
-            Layout.preferredWidth: 280
+            Layout.preferredWidth: Theme.leftPanelWidth
             Layout.fillHeight: true
             telemetry: window.telemetry
-            chatOpen: chatDrawer.visible
-            onChatToggled: chatDrawer.visible ? chatDrawer.close() : chatDrawer.open()
+            cursorDistance: charts.cursorDistance
+            focusedSector: charts.focusedSector
         }
 
-        Rectangle {
-            Layout.preferredWidth: 1
-            Layout.fillHeight: true
-            color: Theme.divider
-        }
-
-        ChartsPanel {
+        ColumnLayout {
             Layout.fillWidth: true
             Layout.fillHeight: true
-            telemetry: window.telemetry
+            spacing: 0
+
+            TopBar {
+                id: topBar
+
+                Layout.fillWidth: true
+                telemetry: window.telemetry
+                chat: window.chat
+                openView: drawer.visible ? drawer.view : ""
+                onChatClicked: window.showView("chat")
+                onSettingsClicked: window.showView("settings")
+            }
+
+            ChartsPanel {
+                id: charts
+
+                Layout.fillWidth: true
+                Layout.fillHeight: true
+                telemetry: window.telemetry
+            }
         }
     }
 
-    // Chat slides in over the charts; the layout never resizes. Non-modal: the uncovered charts stay
-    // interactive. Closed by the chat toggle or Esc, not by clicks outside.
+    // UI-SPEC §5/§7: the other button switches the drawer's view; the active one closes the drawer.
+    function showView(view) {
+        if (view === "chat" && telemetry.state === TelemetryController.LoadingRace)
+            return
+        if (drawer.visible && drawer.view === view) {
+            drawer.close()
+            return
+        }
+        drawer.view = view
+        drawer.open()
+        if (view === "chat")
+            chatView.focusComposer()
+    }
+
+    // Esc order (STATES §3): an open popup or the drawer take it first; then it clears the focused sector.
+    Shortcut {
+        sequence: "Esc"
+        enabled: charts.focusedSector >= 0 && !drawer.visible
+        onActivated: charts.clearFocus()
+    }
+
+    Shortcut {
+        sequence: "Ctrl+K"
+        context: Qt.ApplicationShortcut
+        onActivated: window.showView("chat")
+    }
+
+    Shortcut {
+        sequence: "Ctrl+,"
+        context: Qt.ApplicationShortcut
+        onActivated: window.showView("settings")
+    }
+
+    // The drawer (UI-SPEC §7, STATES S09-S16): 380 px below the top bar, over the charts, non-modal, so the charts it
+    // does not cover stay usable. One view at a time: Chat or Settings. Esc closes it once no popup is open.
     Drawer {
-        id: chatDrawer
+        id: drawer
+
+        property string view: "chat"
 
         edge: Qt.RightEdge
-        width: 320
-        height: window.height
+        y: Theme.topBarHeight
+        width: Theme.drawerWidth
+        height: window.height - Theme.topBarHeight
         modal: false
         dim: false
-        dragMargin: 0 // no accidental swipe-open from the charts' right edge
+        interactive: false // opened and closed by the buttons and Esc only, never by a swipe
         closePolicy: Popup.CloseOnEscape
         focus: true
         padding: 0
 
-        background: Item {
-            // Soft shadow along the left edge, outside the panel.
-            Rectangle {
-                anchors.right: parent.left
-                width: 12
-                height: parent.height
-                gradient: Gradient {
-                    orientation: Gradient.Horizontal
-                    GradientStop { position: 0.0; color: "transparent" }
-                    GradientStop { position: 1.0; color: Theme.shadow }
-                }
-            }
+        background: Rectangle {
+            color: Theme.panel
 
-            Rectangle {
-                anchors.fill: parent
-                color: Qt.rgba(Theme.panel.r, Theme.panel.g, Theme.panel.b, 0.95)
+            Rectangle { // 1 px divider on the left
+                width: 1
+                height: parent.height
+                color: Theme.divider
             }
 
             // Takes hover, presses and wheel under the drawer so the charts beneath do not react.
@@ -87,68 +145,257 @@ ApplicationWindow {
             }
         }
 
-        contentItem: ChatPanel {
-            color: "transparent" // the drawer background supplies the panel colour
-            telemetry: window.telemetry
-            chat: window.chat
+        contentItem: StackLayout {
+            currentIndex: drawer.view === "settings" ? 1 : 0
+
+            ChatView {
+                id: chatView
+
+                telemetry: window.telemetry
+                chat: window.chat
+                onChooseModel: window.showView("settings")
+            }
+
+            SettingsView {
+                settings: window.settings
+                chat: window.chat
+                telemetry: window.telemetry
+                onReloadStarted: toast.reloading = true
+            }
         }
     }
 
-    // Missing or invalid data and model files are reported here, never by exiting silently.
-    component ErrorDialog: Dialog {
-        id: dialog
+    // S16 and E13: one toast at the bottom of the chart column. While a reload from Settings runs it says the chat is
+    // paused; a settings file that was reset on startup shows "Settings reset" for a few seconds.
+    Rectangle {
+        id: toast
 
-        property string message
+        property bool reloading: false
+        property string notice
 
-        anchors.centerIn: parent
-        width: Math.min(560, window.width - 64)
-        modal: true
-        standardButtons: Dialog.Ok
+        readonly property string text: reloading && window.chat.state === ChatBridge.State.Loading
+                                       ? "Loading " + window.chat.modelName + "… chat is paused, telemetry stays usable"
+                                       : notice
 
-        Label {
-            width: dialog.availableWidth
-            text: dialog.message
-            wrapMode: Text.Wrap
-            textFormat: Text.PlainText
-            color: Theme.textPrimary
+        x: Theme.leftPanelWidth + (window.width - Theme.leftPanelWidth - width) / 2
+        y: window.height - height - Theme.space24
+        z: 10
+        visible: text.length > 0
+        width: toastRow.implicitWidth + 2 * Theme.space16
+        height: 40
+        radius: Theme.radiusBlock
+        color: Theme.hover
+        border.width: 1
+        border.color: Theme.divider
+        Accessible.role: Accessible.AlertMessage
+        Accessible.name: text
+
+        RowLayout {
+            id: toastRow
+
+            anchors.centerIn: parent
+            spacing: Theme.space8
+
+            Rectangle {
+                visible: toast.reloading
+                Layout.preferredWidth: 7
+                Layout.preferredHeight: 7
+                radius: 3.5
+                color: Theme.warning
+            }
+            Label {
+                text: toast.text
+                color: Theme.textPrimary
+                font.pixelSize: Theme.fontBody
+            }
+        }
+
+        Timer {
+            id: noticeTimer
+            interval: 4000
+            onTriggered: toast.notice = ""
+        }
+        Connections {
+            target: window.chat
+            function onStateChanged() {
+                if (window.chat.state !== ChatBridge.State.Loading)
+                    toast.reloading = false
+            }
+        }
+        Connections {
+            target: window.settings
+            function onSettingsReset() {
+                toast.notice = "Settings reset"
+                noticeTimer.restart()
+            }
         }
     }
 
-    ErrorDialog {
-        id: raceErrorDialog
-        title: qsTr("Cannot load the race data")
-        message: window.telemetry.errorText
+    // S19 (E1): the race data could not be loaded. The card covers the chart column; the left panel keeps its
+    // placeholders. D-f: no Retry and no Open folder in v0.2; the user places the files and restarts.
+    Rectangle {
+        x: Theme.leftPanelWidth
+        y: Theme.topBarHeight
+        width: window.width - Theme.leftPanelWidth
+        height: window.height - Theme.topBarHeight
+        visible: window.telemetry.state === TelemetryController.RaceError
+        color: Theme.window
+
+        MouseArea { anchors.fill: parent; hoverEnabled: true } // the charts beneath do not react
+
+        Rectangle {
+            anchors.centerIn: parent
+            width: Math.min(640, parent.width - 2 * Theme.space24)
+            implicitHeight: errorColumn.implicitHeight + 2 * Theme.space24
+            radius: Theme.radiusBlock
+            color: Theme.panel
+            border.width: 1
+            border.color: Theme.divider
+
+            ColumnLayout {
+                id: errorColumn
+
+                anchors.fill: parent
+                anchors.margins: Theme.space24
+                spacing: Theme.space12
+
+                RowLayout {
+                    spacing: Theme.space12
+
+                    Rectangle { // the "!" mark, drawn: no icon font
+                        Layout.preferredWidth: 22
+                        Layout.preferredHeight: 22
+                        radius: 11
+                        color: "transparent"
+                        border.width: 2
+                        border.color: Theme.deltaLoss
+
+                        Label {
+                            anchors.centerIn: parent
+                            text: "!"
+                            color: Theme.deltaLoss
+                            font.pixelSize: Theme.fontBody
+                            font.weight: Theme.weightBold
+                        }
+                    }
+                    Label {
+                        text: "Telemetry data not found"
+                        color: Theme.textPrimary
+                        font.pixelSize: Theme.fontTitle
+                        font.weight: Theme.weightSemiBold
+                        Accessible.role: Accessible.Heading
+                    }
+                }
+                Label {
+                    Layout.fillWidth: true
+                    wrapMode: Text.Wrap
+                    text: "F1Pulse needs the 2024 British GP race files. Nothing was loaded, so charts and chat are off."
+                    color: Theme.textSecondary
+                    font.pixelSize: Theme.fontBody
+                }
+                Rectangle { // the loader's own words: the folder it looked in and what was missing
+                    Layout.fillWidth: true
+                    implicitHeight: detail.implicitHeight + 2 * Theme.space12
+                    radius: Theme.radiusBlock
+                    color: Theme.window
+
+                    Label {
+                        id: detail
+
+                        anchors.fill: parent
+                        anchors.margins: Theme.space12
+                        wrapMode: Text.WrapAnywhere
+                        textFormat: Text.PlainText
+                        text: window.telemetry.errorText
+                        color: Theme.textSecondary
+                        font.family: Theme.monoFamily
+                        font.pixelSize: Theme.fontSecondary
+                    }
+                }
+                Label {
+                    Layout.fillWidth: true
+                    wrapMode: Text.Wrap
+                    text: "Place the race files in that folder and restart F1Pulse."
+                    color: Theme.textSecondary
+                    font.pixelSize: Theme.fontSecondary
+                }
+            }
+        }
     }
 
-    ErrorDialog {
-        id: modelErrorDialog
-        title: qsTr("Cannot load the model")
-        message: window.chat.statusText + "\n\n"
-                 + qsTr("Place Llama-3.2-3B-Instruct-Q4_K_M.gguf in the model folder of the repository, or start the app with a GGUF path: f1_pulse_gui <model.gguf>. Race data and charts still work without a model.")
+    // Exit (STATES S20, S20B; E15, E16). The first close request is refused while ChatBridge stops the answer or
+    // waits for the model load; closeReady() then quits. A second close while closing does nothing.
+    // aboutToQuit -> shutdown() in main.cpp stays as the fallback.
+    property bool closing: false
+    property bool closeDone: false
+    property bool closeWaitsForLoad: false
+
+    onClosing: close => {
+        if (closeDone)
+            return
+        close.accepted = false
+        if (closing)
+            return
+        closing = true
+        closeWaitsForLoad = chat.state === ChatBridge.State.Loading
+        closeScrim.open()
+        // Let the scrim paint first: stopping an answer joins the worker on this thread.
+        closeDelay.start()
     }
 
-    function checkRace() {
-        if (telemetry.state === TelemetryController.RaceError)
-            raceErrorDialog.open()
-    }
-
-    function checkModel() {
-        if (chat.state === ChatBridge.Failed)
-            modelErrorDialog.open()
-    }
-
-    Connections {
-        target: window.telemetry
-        function onStateChanged() { window.checkRace() }
+    Timer {
+        id: closeDelay
+        interval: 50
+        onTriggered: window.chat.requestClose()
     }
 
     Connections {
         target: window.chat
-        function onStateChanged() { window.checkModel() }
+        function onCloseReady() {
+            window.closeDone = true
+            Qt.quit()
+        }
     }
 
-    Component.onCompleted: {
-        checkRace()
-        checkModel()
+    // A modal popup, so it also covers the drawer and blocks every input.
+    Popup {
+        id: closeScrim
+
+        anchors.centerIn: Overlay.overlay
+        modal: true
+        dim: true
+        closePolicy: Popup.NoAutoClose
+        padding: Theme.space24
+        width: Math.min(window.closeWaitsForLoad ? 520 : 420, window.width - 64)
+        Overlay.modal: Rectangle { color: Theme.scrim }
+
+        background: Rectangle {
+            radius: Theme.radiusBlock
+            color: Theme.panel
+            border.width: 1
+            border.color: Theme.divider
+        }
+
+        contentItem: ColumnLayout {
+            spacing: Theme.space8
+
+            Label {
+                Layout.alignment: Qt.AlignHCenter
+                text: "Closing…"
+                color: Theme.textPrimary
+                font.pixelSize: Theme.fontTitle
+                font.weight: Theme.weightSemiBold
+            }
+            Label {
+                Layout.fillWidth: true
+                horizontalAlignment: Text.AlignHCenter
+                wrapMode: Text.Wrap
+                text: window.closeWaitsForLoad
+                      ? "Waiting for the model to finish loading before it can be unloaded. This can take up to 15 s."
+                      : "Stopping the answer and unloading the model"
+                color: Theme.textSecondary
+                font.pixelSize: Theme.fontBody
+            }
+        }
     }
 }

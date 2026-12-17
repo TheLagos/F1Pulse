@@ -109,6 +109,8 @@ auto error_kind(LoadErrorKind kind) -> ChatBridge::ErrorKind
         return ChatBridge::ErrorKind::UnsupportedModel;
     case LoadErrorKind::NotEnoughMemory:
         return ChatBridge::ErrorKind::NotEnoughMemory;
+    case LoadErrorKind::ModelNotFound:
+        return ChatBridge::ErrorKind::ModelNotFound;
     case LoadErrorKind::LoadFailed:
         break;
     }
@@ -236,6 +238,11 @@ auto ChatBridge::closingWaitsForLoad() const -> bool
     return m_closing_waits_for_load;
 }
 
+auto ChatBridge::answerFinishing() const -> bool
+{
+    return m_unfinished_requests > 0;
+}
+
 auto ChatBridge::contextTokens() const -> std::uint32_t
 {
     return m_context_tokens;
@@ -257,25 +264,35 @@ void ChatBridge::setComparison(const ComparisonContext& comparison)
     emit contextBudgetChanged();
 }
 
-bool ChatBridge::ask(const QString& question)
+auto ChatBridge::ask(const QString& question) -> AskResult
 {
     if (m_shut_down || m_state != State::Ready || !m_service || !m_comparison.doc || is_blank(question))
     {
-        return false;
+        return AskResult::Unavailable;
     }
     const QByteArray utf8 = question.toUtf8();
     if (static_cast<std::size_t>(utf8.size()) > max_question_bytes)
     {
-        return false;
+        return AskResult::TooLong;
     }
 
     const auto settings = answerSettings();
     m_conversation.set_system(systemText());
     const auto built = m_conversation.build_prompt(utf8.toStdString(), m_context_tokens, settings.sampling.max_tokens,
                                                    settings.history_turns);
-    if (built && !submit(*built, settings.sampling))
+    if (built)
     {
-        return false;
+        switch (submit(*built, settings.sampling))
+        {
+        case services::SubmitStatus::Accepted:
+            break;
+        case services::SubmitStatus::QueueFull:
+            return AskResult::QueueFull;
+        case services::SubmitStatus::Closed:
+            return AskResult::ServiceClosed;
+        case services::SubmitStatus::InvalidCallback:
+            return AskResult::Unavailable; // submit() always passes a callback
+        }
     }
 
     m_question = utf8.toStdString();
@@ -286,17 +303,17 @@ bool ChatBridge::ask(const QString& question)
     if (!built)
     {
         overflow(QStringLiteral("The question and the lap data do not fit the model's context."));
-        return true;
+        return AskResult::Sent;
     }
     setState(State::Busy);
-    return true;
+    return AskResult::Sent;
 }
 
 void ChatBridge::stop()
 {
     if (m_service && m_state == State::Busy)
     {
-        m_service->cancel_current();
+        m_request_stop.request_stop(); // this answer's own request, even if an older one is still winding down
     }
 }
 
@@ -324,7 +341,7 @@ bool ChatBridge::retryWithoutOlder()
         overflow(QStringLiteral("The question and the lap data do not fit the model's context."));
         return true;
     }
-    if (!submit(*built, settings.sampling))
+    if (submit(*built, settings.sampling) != services::SubmitStatus::Accepted)
     {
         return false;
     }
@@ -337,15 +354,17 @@ bool ChatBridge::retryWithoutOlder()
 
 bool ChatBridge::reloadModel()
 {
-    if (m_shut_down || !m_engine_loader || !m_settings || (m_state != State::Ready && m_state != State::Failed))
+    if (m_shut_down || !m_engine_loader || !m_settings || (m_state != State::Ready && m_state != State::Failed) ||
+        answerFinishing())
     {
-        return false;
+        return false; // a stopped answer still returning from the engine would make shutdown() wait on this thread
     }
     m_current_request_id = 0;
     if (m_service)
     {
-        m_service->shutdown(); // joins the idle worker
-        m_service.reset();     // releases the engine here, on the GUI thread, before the next model loads
+        // Joins the worker, which is idle: every submitted request has sent its terminal event.
+        m_service->shutdown();
+        m_service.reset(); // releases the engine here, on the GUI thread, before the next model loads
     }
     m_context_tokens = 0;
     emit contextBudgetChanged();
@@ -501,6 +520,21 @@ void ChatBridge::onLoaded(std::uint64_t load_id, LoadResult result)
 
 void ChatBridge::onEvent(std::uint64_t request_id, const ai::GenerationEvent& event)
 {
+    // Every terminal event ends its request, stale or not: Done, Failed, and Cancelled, which also covers a request
+    // stopped by its caller or skipped by a closing service.
+    if (!std::holds_alternative<ai::TextChunk>(event))
+    {
+        if (m_unfinished_requests == 0)
+        {
+            // The count stays at 0. A count that drifted low would let reloadModel() join a busy worker.
+            qWarning("ChatBridge: request %llu sent more than one final event; the engine broke its contract",
+                     static_cast<unsigned long long>(request_id));
+        }
+        else if (--m_unfinished_requests == 0)
+        {
+            emit answerFinishingChanged();
+        }
+    }
     if (m_shut_down || request_id != m_current_request_id)
     {
         return; // T3: stale request
@@ -532,7 +566,7 @@ void ChatBridge::onEvent(std::uint64_t request_id, const ai::GenerationEvent& ev
                 {
                     // E12: nothing to show and nothing worth remembering.
                     m_messages.fail(m_answer_row, ChatMessageModel::ErrorKind::Empty);
-                    finish(Outcome::Failed, QStringLiteral("The model returned an empty answer."));
+                    finish(Outcome::Error, QStringLiteral("The model returned an empty answer."));
                     return;
                 }
                 m_messages.finish(m_answer_row, seconds);
@@ -556,7 +590,7 @@ void ChatBridge::onEvent(std::uint64_t request_id, const ai::GenerationEvent& ev
                     return;
                 }
                 m_messages.fail(m_answer_row, ChatMessageModel::ErrorKind::GenerationFailed, detail);
-                finish(Outcome::Failed, detail);
+                finish(Outcome::Error, detail);
             }
         },
         event);
@@ -585,9 +619,11 @@ auto ChatBridge::systemText() const -> std::string
     return assistant::system_instructions(m_comparison.mode, answerSettings().style);
 }
 
-auto ChatBridge::submit(const assistant::BuiltPrompt& prompt, const ai::SamplingParams& sampling) -> bool
+auto ChatBridge::submit(const assistant::BuiltPrompt& prompt, const ai::SamplingParams& sampling)
+    -> services::SubmitStatus
 {
     const auto request_id = m_next_request_id++;
+    std::stop_source request_stop;
     // T4: runs on the inference worker; it never blocks and never touches bridge state, it only posts.
     const auto status = m_service->submit(prompt.prompt, sampling,
                                           [this, request_id](const ai::GenerationEvent& event)
@@ -595,14 +631,20 @@ auto ChatBridge::submit(const assistant::BuiltPrompt& prompt, const ai::Sampling
                                               QMetaObject::invokeMethod(
                                                   this, [this, request_id, event] { onEvent(request_id, event); },
                                                   Qt::QueuedConnection);
-                                          });
+                                          },
+                                          request_stop);
     if (status != services::SubmitStatus::Accepted)
     {
-        return false;
+        return status;
+    }
+    if (++m_unfinished_requests == 1)
+    {
+        emit answerFinishingChanged();
     }
     m_current_request_id = request_id;
+    m_request_stop = std::move(request_stop);
     m_answer_timer.start();
-    return true;
+    return status;
 }
 
 void ChatBridge::overflow(const QString& detail)
@@ -632,7 +674,7 @@ void ChatBridge::cancelActive()
     if (m_state == State::Busy)
     {
         // The abandoned request's remaining events carry an old id and are dropped in onEvent().
-        m_service->cancel_current();
+        m_request_stop.request_stop();
         m_current_request_id = 0;
         setState(State::Ready);
     }

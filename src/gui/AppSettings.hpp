@@ -6,6 +6,8 @@
 #include <QList>
 #include <QObject>
 #include <QString>
+#include <QStringList>
+#include <QUrl>
 #include <QVariantMap>
 
 #include <cstddef>
@@ -25,7 +27,7 @@ struct AnswerSettings
 /// The settings a model load uses. They take effect only through a reload.
 struct ModelSettings
 {
-    QString path;
+    QString path;         // resolved for loading: never relative to the working directory
     int context_tokens{}; // 0 = automatic
     int cpu_threads{};    // 0 = automatic
 
@@ -59,6 +61,9 @@ class AppSettings final : public QObject
     Q_PROPERTY(int maxCpuThreads READ maxCpuThreads CONSTANT)
     /// True while the model settings differ from the ones the last load used.
     Q_PROPERTY(bool pendingModelChange READ pendingModelChange NOTIFY pendingModelChangeChanged)
+    /// The settings footer (S14): the build's version and llama.cpp backend.
+    Q_PROPERTY(QString appVersion READ appVersion CONSTANT)
+    Q_PROPERTY(QString backend READ backend CONSTANT)
 
   public:
     enum class AnswerLanguage
@@ -81,6 +86,9 @@ class AppSettings final : public QObject
     {
         int detected_cores{};       // 0 when unknown: only automatic threads are valid then
         QString default_model_path; // used when no model path is stored
+        QStringList model_search_dirs{}; // where a relative model path resolves, in order (resolve_model_path)
+        QString app_version{};           // the settings footer (S14), e.g. "v0.2"
+        QString backend{};               // the llama.cpp backend this build uses, e.g. "CPU"
     };
 
     static constexpr int min_answer_tokens = 128;
@@ -102,6 +110,8 @@ class AppSettings final : public QObject
     auto detectedCores() const -> int;
     auto maxCpuThreads() const -> int;
     auto pendingModelChange() const -> bool;
+    auto appVersion() const -> QString;
+    auto backend() const -> QString;
 
     void setAnswerLanguage(AnswerLanguage language);
     void setDetail(Detail detail);
@@ -119,6 +129,9 @@ class AppSettings final : public QObject
     /// Checks a model file before it is chosen: {ok: bool, error: string}. The error is the inline field text.
     /// Reads the first bytes of the file synchronously.
     Q_INVOKABLE QVariantMap validateModelFile(const QString& path) const;
+    /// The local path of a file dialog's URL, with '/' separators: "D:/m.gguf", "/home/m.gguf", or
+    /// "//server/share/m.gguf" for a network share. Empty for a URL that is not a local file.
+    Q_INVOKABLE QString localPath(const QUrl& url) const;
 
     /// The values the next request uses.
     auto answerSettings() const -> AnswerSettings;
