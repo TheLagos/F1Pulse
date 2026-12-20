@@ -1,3 +1,5 @@
+> **Status: archived.** This repository is the final coursework release (v0.2.0) and is no longer maintained. Further development continues in a private repository.
+
 # F1 Pulse
 
 A local, offline AI assistant for Formula 1 telemetry analysis, written in C++23 on top of [llama.cpp](https://github.com/ggerganov/llama.cpp).
